@@ -2,7 +2,7 @@
 
 **Plataforma Web de Gestão de Chamados de TI**
 
-O **TI Conect** é uma aplicação web desenvolvida para centralizar e organizar demandas de suporte técnico em Tecnologia da Informação, substituindo canais informais de comunicação por um ambiente padronizado, rastreável e orientado a indicadores.
+O **TI Conect** é uma aplicação web **mobile-first** desenvolvida para centralizar e organizar demandas de suporte técnico em Tecnologia da Informação, permitindo que trabalhadores abram e acompanhem chamados direto pelo navegador do celular ou computador, substituindo canais informais por um ambiente padronizado, rastreável e orientado a indicadores.
 
 ## Principais Recursos
 - **Login e Controle de Acesso (RBAC):** perfis de Usuário Comum, Técnico de TI, Supervisor e Gestor/Administrador.

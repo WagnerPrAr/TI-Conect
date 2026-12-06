@@ -15,7 +15,8 @@ O **TI Conect** é uma plataforma 100% web para gerenciamento de chamados de sup
 - **Arquitetura:** Monorepo com separação clara entre `apps/web` (**React + TypeScript + Vite**) e `apps/api` (**Node.js + TypeScript**, API REST + camada de serviços).
 - **Banco de Dados:** Relacional (PostgreSQL / Supabase ou MySQL) gerenciado via ORM tipado (Prisma ou Drizzle) com migrations versionadas.
 - **UI/UX:**
-  - Interface desktop-first responsiva para operação interna sem exigir aplicativo mobile;
+  - Interface **mobile-first** e responsiva (pensada primeiro para trabalhadores abrindo chamados e acompanhando tickets pelo navegador do celular, escalando com fluidez para telas desktop da equipe de TI e gestão);
+  - Padrões nativos de usabilidade mobile no navegador (safe areas, prevenção de zoom indesejado em inputs, bottom sheets/drawers com gestos fluidos e alvos de toque confortáveis);
   - Classificação visual de urgência em 5 níveis com **cor + rótulo + ícone**: Cinza (Sem urgência), Verde (Baixa), Amarelo (Média), Laranja (Alta) e Vermelho (Crítica);
   - Abertura de ticket em **Stepper de 2 etapas** (1. Checklist de Triagem → 2. Formulário de Ticket);
   - Status do chamado: `Aberto`, `Em análise`, `Em atendimento`, `Aguardando peça ou recurso`, `Finalizado` e `Cancelado`.
