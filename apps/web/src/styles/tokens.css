@@ -1,0 +1,142 @@
+@import "tailwindcss";
+
+:root {
+  /* Fixed semantic urgency colors across all themes */
+  --urg-critical: #DC2626;
+  --urg-critical-bg: #FEF2F2;
+  --urg-critical-text: #991B1B;
+
+  --urg-high: #EA580C;
+  --urg-high-bg: #FFF7ED;
+  --urg-high-text: #9A3412;
+
+  --urg-medium: #CA8A04;
+  --urg-medium-bg: #FEFCE8;
+  --urg-medium-text: #854D0E;
+
+  --urg-low: #16A34A;
+  --urg-low-bg: #F0FDF4;
+  --urg-low-text: #166534;
+
+  --urg-none: #64748B;
+  --urg-none-bg: #F1F5F9;
+  --urg-none-text: #334155;
+
+  --font-sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+/* 1. Padrão: Índigo & Ardósia */
+[data-theme="indigo"] {
+  --bg: #F9FAFB;
+  --surface: #FFFFFF;
+  --border: #E5E7EB;
+  --text: #111827;
+  --text-muted: #6B7280;
+  --primary: #4F46E5;
+  --primary-hover: #4338CA;
+  --primary-soft: #EEF2FF;
+  --primary-soft-text: #3730A3;
+  --topbar-bg: #FFFFFF;
+  --topbar-text: #111827;
+  --topbar-muted: #6B7280;
+  --topbar-border: #E5E7EB;
+}
+
+/* 2. Opcional: Azul Marinho Institucional */
+[data-theme="navy"] {
+  --bg: #F1F5F9;
+  --surface: #FFFFFF;
+  --border: #CBD5E1;
+  --text: #1E293B;
+  --text-muted: #475569;
+  --primary: #0EA5E9;
+  --primary-hover: #0284C7;
+  --primary-soft: #E0F2FE;
+  --primary-soft-text: #0369A1;
+  --topbar-bg: #1E3A5F;
+  --topbar-text: #FFFFFF;
+  --topbar-muted: #CBD5E1;
+  --topbar-border: #1E3A5F;
+}
+
+/* 3. Opcional: Grafite Minimalista */
+[data-theme="graphite"] {
+  --bg: #FAFAFA;
+  --surface: #FFFFFF;
+  --border: #E4E4E7;
+  --text: #09090B;
+  --text-muted: #52525B;
+  --primary: #18181B;
+  --primary-hover: #27272A;
+  --primary-soft: #F4F4F5;
+  --primary-soft-text: #0284C7;
+  --topbar-bg: #FFFFFF;
+  --topbar-text: #09090B;
+  --topbar-muted: #52525B;
+  --topbar-border: #E4E4E7;
+}
+
+/* 4. Opcional: Verde-Petróleo Industrial */
+[data-theme="teal"] {
+  --bg: #F4F7F6;
+  --surface: #FFFFFF;
+  --border: #D5E0DD;
+  --text: #132A27;
+  --text-muted: #4B635E;
+  --primary: #0F766E;
+  --primary-hover: #115E59;
+  --primary-soft: #CCFBF1;
+  --primary-soft-text: #115E59;
+  --topbar-bg: #FFFFFF;
+  --topbar-text: #132A27;
+  --topbar-muted: #4B635E;
+  --topbar-border: #D5E0DD;
+  --urg-low: #22C55E;
+}
+
+/* Mobile-native baseline */
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  overscroll-behavior: none;
+}
+
+body {
+  font-family: var(--font-sans);
+  background-color: var(--bg);
+  color: var(--text);
+  font-feature-settings: "tnum" 1;
+  min-height: 100dvh;
+  margin: 0;
+}
+
+.font-mono-code {
+  font-family: var(--font-mono);
+}
+
+input,
+textarea,
+select {
+  font-size: 16px;
+}
+
+button,
+a,
+[role="button"] {
+  touch-action: manipulation;
+}
+
+button,
+[role="button"] {
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.safe-bottom {
+  padding-bottom: calc(0.75rem + env(safe-area-inset-bottom, 0px));
+}
