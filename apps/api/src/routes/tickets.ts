@@ -29,6 +29,19 @@ const createTicketSchema = z.object({
   triageAnswers: triageAnswersSchema.optional(),
 });
 
+const updateStatusSchema = z.object({
+  status: z.enum(['OPEN', 'ANALYZING', 'IN_PROGRESS', 'WAITING_RESOURCE', 'CLOSED', 'CANCELED']),
+  note: z.string().trim().max(1000).optional(),
+});
+
+const createNoteSchema = z.object({
+  note: z.string().trim().min(2, 'Escreva uma observação.').max(1000),
+});
+
+const createChatSchema = z.object({
+  message: z.string().trim().min(1, 'Digite uma mensagem.').max(1000),
+});
+
 async function generateProtocol(): Promise<string> {
   const last = await prisma.ticket.findFirst({
     orderBy: { id: 'desc' },
@@ -36,6 +49,33 @@ async function generateProtocol(): Promise<string> {
   });
   const nextNumber = 483 + (last?.id ?? 0);
   return `TC-${String(nextNumber).padStart(4, '0')}`;
+}
+
+async function getTicketForUser(id: number, user: AuthUserPayload) {
+  const ticket = await prisma.ticket.findUnique({
+    where: { id },
+    include: {
+      sector: true,
+      equipment: true,
+      requester: { select: { id: true, name: true, shift: true, email: true } },
+      technician: { select: { id: true, name: true } },
+      triage: true,
+      logs: {
+        include: { author: { select: { id: true, name: true, role: true } } },
+        orderBy: { createdAt: 'asc' },
+      },
+      chatMessages: {
+        include: { sender: { select: { id: true, name: true, role: true } } },
+        orderBy: { createdAt: 'asc' },
+      },
+    },
+  });
+
+  if (!ticket) return { error: 404 as const, ticket: null };
+  if (user.role === 'USER' && ticket.requesterId !== user.sub) {
+    return { error: 403 as const, ticket: null };
+  }
+  return { error: null, ticket };
 }
 
 export async function ticketRoutes(app: FastifyInstance) {
@@ -63,6 +103,20 @@ export async function ticketRoutes(app: FastifyInstance) {
     return tickets.sort(
       (a, b) => (URGENCY_WEIGHT[b.urgency] ?? 0) - (URGENCY_WEIGHT[a.urgency] ?? 0)
     );
+  });
+
+  app.get('/tickets/:id', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isInteger(id)) {
+      return reply.status(400).send({ error: 'ID de chamado inválido.' });
+    }
+
+    const result = await getTicketForUser(id, user);
+    if (result.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
+    if (result.error === 403) return reply.status(403).send({ error: 'Acesso negado a este chamado.' });
+
+    return reply.send(result.ticket);
   });
 
   app.post('/triage/resolved', { preHandler: [authenticate] }, async (request, reply) => {
@@ -139,7 +193,6 @@ export async function ticketRoutes(app: FastifyInstance) {
       },
     });
 
-    // Regra de Alerta Preventivo (4.2.10): >= 5 chamados em 30 dias no mesmo equipamento
     let preventiveAlertCreated = false;
     if (created.equipmentId) {
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
@@ -171,5 +224,117 @@ export async function ticketRoutes(app: FastifyInstance) {
       ...created,
       preventiveAlertCreated,
     });
+  });
+
+  app.patch('/tickets/:id/status', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isInteger(id)) {
+      return reply.status(400).send({ error: 'ID inválido.' });
+    }
+
+    const parsed = updateStatusSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+    }
+
+    const existing = await prisma.ticket.findUnique({ where: { id } });
+    if (!existing) {
+      return reply.status(404).send({ error: 'Chamado não encontrado.' });
+    }
+
+    const isTechOrAdmin = user.role === 'TECH' || user.role === 'ADMIN';
+    const isRequesterCanceling =
+      user.role === 'USER' &&
+      existing.requesterId === user.sub &&
+      existing.status === 'OPEN' &&
+      parsed.data.status === 'CANCELED';
+
+    if (!isTechOrAdmin && !isRequesterCanceling) {
+      return reply.status(403).send({ error: 'Sem permissão para alterar o status deste chamado.' });
+    }
+
+    const isClosing = parsed.data.status === 'CLOSED' || parsed.data.status === 'CANCELED';
+
+    await prisma.ticket.update({
+      where: { id },
+      data: {
+        status: parsed.data.status,
+        technicianId: isTechOrAdmin ? user.sub : existing.technicianId,
+        closedAt: isClosing ? new Date() : null,
+        logs: {
+          create: {
+            authorId: user.sub,
+            oldStatus: existing.status,
+            newStatus: parsed.data.status,
+            note:
+              parsed.data.note && parsed.data.note.length > 0
+                ? parsed.data.note
+                : `Status alterado de ${existing.status} para ${parsed.data.status}.`,
+          },
+        },
+      },
+    });
+
+    const refreshed = await getTicketForUser(id, user);
+    return reply.send(refreshed.ticket);
+  });
+
+  app.post('/tickets/:id/notes', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isInteger(id)) return reply.status(400).send({ error: 'ID inválido.' });
+
+    const parsed = createNoteSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Observação inválida.' });
+    }
+
+    const check = await getTicketForUser(id, user);
+    if (check.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
+    if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
+
+    const log = await prisma.ticketLog.create({
+      data: {
+        ticketId: id,
+        authorId: user.sub,
+        note: parsed.data.note,
+      },
+      include: { author: { select: { id: true, name: true, role: true } } },
+    });
+
+    return reply.status(201).send(log);
+  });
+
+  app.post('/tickets/:id/chat', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
+    const id = Number((request.params as { id: string }).id);
+    if (!Number.isInteger(id)) return reply.status(400).send({ error: 'ID inválido.' });
+
+    const parsed = createChatSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Mensagem inválida.' });
+    }
+
+    const check = await getTicketForUser(id, user);
+    if (check.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
+    if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
+
+    if (check.ticket!.urgency !== 'CRITICAL') {
+      return reply
+        .status(400)
+        .send({ error: 'O Chat Emergencial é exclusivo para chamados de urgência Crítica.' });
+    }
+
+    const message = await prisma.chatMessage.create({
+      data: {
+        ticketId: id,
+        senderId: user.sub,
+        message: parsed.data.message,
+      },
+      include: { sender: { select: { id: true, name: true, role: true } } },
+    });
+
+    return reply.status(201).send(message);
   });
 }
