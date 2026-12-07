@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ClipboardList, HardDrive, LogOut, Plus, RefreshCw, Search, User } from 'lucide-react';
+import { BarChart3, ClipboardList, HardDrive, LogOut, Plus, RefreshCw, Search, User } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
@@ -7,8 +7,9 @@ import { getUrgencyBarColor, UrgencyBadge } from '../components/UrgencyBadge';
 import { NewTicketFlow } from '../components/NewTicketFlow';
 import { EquipmentsView } from '../components/EquipmentsView';
 import { TicketDetailDrawer } from '../components/TicketDetailDrawer';
+import { ManagementDashboard } from '../components/ManagementDashboard';
 
-type NavTab = 'tickets' | 'new' | 'equipments' | 'profile';
+type NavTab = 'tickets' | 'new' | 'equipments' | 'management' | 'profile';
 type QueueTab = 'all' | 'critical' | 'active' | 'waiting' | 'closed';
 
 interface TicketItem {
@@ -100,10 +101,15 @@ export function HomePage() {
 
   if (!user) return null;
 
+  const canViewManagement = ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role);
+
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof ClipboardList }> = [
     { id: 'tickets', label: 'Chamados', Icon: ClipboardList },
     { id: 'new', label: 'Novo', Icon: Plus },
     { id: 'equipments', label: 'Equipamentos', Icon: HardDrive },
+    ...(canViewManagement
+      ? [{ id: 'management' as const, label: 'Gestão', Icon: BarChart3 }]
+      : []),
     { id: 'profile', label: 'Perfil', Icon: User },
   ];
 
@@ -399,6 +405,8 @@ export function HomePage() {
 
         {activeTab === 'equipments' && <EquipmentsView />}
 
+        {activeTab === 'management' && canViewManagement && <ManagementDashboard />}
+
         {activeTab === 'profile' && (
           <section className="mx-auto max-w-xl space-y-4">
             <div
@@ -457,7 +465,9 @@ export function HomePage() {
 
       {/* Mobile Bottom Navigation */}
       <nav
-        className="safe-bottom fixed inset-x-0 bottom-0 z-30 grid grid-cols-4 border-t pt-2 sm:hidden"
+        className={`safe-bottom fixed inset-x-0 bottom-0 z-30 grid ${
+          canViewManagement ? 'grid-cols-5' : 'grid-cols-4'
+        } border-t pt-2 sm:hidden`}
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         aria-label="Navegação mobile"
       >

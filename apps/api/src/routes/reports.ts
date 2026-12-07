@@ -1,0 +1,229 @@
+import type { FastifyInstance } from 'fastify';
+import { z } from 'zod';
+import { prisma } from '../lib/prisma.js';
+import { requireRoles } from '../middleware/auth.js';
+
+const updateAlertSchema = z.object({
+  status: z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED']),
+});
+
+function formatDuration(minutes: number): string {
+  if (!minutes || minutes <= 0) return '—';
+  const hrs = Math.floor(minutes / 60);
+  const mins = Math.round(minutes % 60);
+  if (hrs === 0) return `${mins}m`;
+  return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+}
+
+function escapeCsv(val: string | number | null | undefined): string {
+  const s = String(val ?? '');
+  if (s.includes(',') || s.includes('"') || s.includes('\n')) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+export async function reportRoutes(app: FastifyInstance) {
+  app.get(
+    '/reports/summary',
+    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    async (request) => {
+      const query = request.query as { days?: string };
+      const days = Math.min(Math.max(Number(query.days) || 30, 1), 365);
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      const [tickets, triages, alerts] = await Promise.all([
+        prisma.ticket.findMany({
+          where: { createdAt: { gte: since } },
+          include: {
+            sector: true,
+            equipment: true,
+            technician: { select: { id: true, name: true } },
+          },
+        }),
+        prisma.triageResponse.findMany({
+          where: { createdAt: { gte: since } },
+        }),
+        prisma.preventiveAlert.findMany({
+          include: {
+            equipment: { include: { sector: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+          take: 20,
+        }),
+      ]);
+
+      // 1 & 8. Total, finalizadas, pendentes, canceladas
+      let closed = 0;
+      let pending = 0;
+      let canceled = 0;
+      const resolutionMinutesList: number[] = [];
+
+      // 2. Por setor
+      const sectorMap = new Map<string, number>();
+      // 3 & 6. Por equipamento
+      const eqMap = new Map<string, { assetCode: string; model: string; sector: string; count: number }>();
+      // 4. Por urgência
+      const urgencyMap: Record<string, number> = {
+        CRITICAL: 0,
+        HIGH: 0,
+        MEDIUM: 0,
+        LOW: 0,
+        NONE: 0,
+      };
+      // 5. Por técnico
+      const techMap = new Map<string, { name: string; total: number; closed: number }>();
+
+      for (const t of tickets) {
+        if (t.status === 'CLOSED') {
+          closed++;
+          if (t.closedAt) {
+            const diffMin = (t.closedAt.getTime() - t.createdAt.getTime()) / 60000;
+            if (diffMin >= 0) resolutionMinutesList.push(diffMin);
+          }
+        } else if (t.status === 'CANCELED') {
+          canceled++;
+        } else {
+          pending++;
+        }
+
+        sectorMap.set(t.sector.name, (sectorMap.get(t.sector.name) ?? 0) + 1);
+
+        if (t.urgency in urgencyMap) {
+          urgencyMap[t.urgency] += 1;
+        }
+
+        if (t.equipment) {
+          const cur = eqMap.get(t.equipment.assetCode) ?? {
+            assetCode: t.equipment.assetCode,
+            model: `${t.equipment.type} · ${t.equipment.model}`,
+            sector: t.sector.name,
+            count: 0,
+          };
+          cur.count += 1;
+          eqMap.set(t.equipment.assetCode, cur);
+        }
+
+        const techName = t.technician?.name ?? 'Não atribuído';
+        const techCur = techMap.get(techName) ?? { name: techName, total: 0, closed: 0 };
+        techCur.total += 1;
+        if (t.status === 'CLOSED') techCur.closed += 1;
+        techMap.set(techName, techCur);
+      }
+
+      const avgResolutionMinutes =
+        resolutionMinutesList.length > 0
+          ? resolutionMinutesList.reduce((a, b) => a + b, 0) / resolutionMinutesList.length
+          : 0;
+
+      const resolvedAtTriage = triages.filter((tr) => tr.resolvedAtTriage).length;
+      const totalTriages = triages.length;
+      const retentionRate =
+        totalTriages > 0 ? Math.round((resolvedAtTriage / totalTriages) * 100) : 0;
+
+      return {
+        periodDays: days,
+        totalTickets: tickets.length,
+        statusBreakdown: { closed, pending, canceled },
+        avgResolutionMinutes: Math.round(avgResolutionMinutes),
+        avgResolutionFormatted: formatDuration(avgResolutionMinutes),
+        triageStats: { resolvedAtTriage, totalTriages, retentionRate },
+        bySector: Array.from(sectorMap.entries())
+          .map(([name, count]) => ({ name, count }))
+          .sort((a, b) => b.count - a.count),
+        byUrgency: [
+          { level: 'CRITICAL', label: 'Crítica', count: urgencyMap.CRITICAL },
+          { level: 'HIGH', label: 'Alta', count: urgencyMap.HIGH },
+          { level: 'MEDIUM', label: 'Média', count: urgencyMap.MEDIUM },
+          { level: 'LOW', label: 'Baixa', count: urgencyMap.LOW },
+          { level: 'NONE', label: 'Sem urgência', count: urgencyMap.NONE },
+        ],
+        byEquipment: Array.from(eqMap.values()).sort((a, b) => b.count - a.count),
+        byTechnician: Array.from(techMap.values()).sort((a, b) => b.total - a.total),
+        preventiveAlerts: alerts,
+      };
+    }
+  );
+
+  app.patch(
+    '/alerts/:id',
+    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    async (request, reply) => {
+      const id = Number((request.params as { id: string }).id);
+      if (!Number.isInteger(id)) return reply.status(400).send({ error: 'ID inválido.' });
+
+      const parsed = updateAlertSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: 'Status de alerta inválido.' });
+      }
+
+      const updated = await prisma.preventiveAlert.update({
+        where: { id },
+        data: { status: parsed.data.status },
+        include: { equipment: { include: { sector: true } } },
+      });
+
+      return reply.send(updated);
+    }
+  );
+
+  app.get(
+    '/reports/export.csv',
+    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    async (request, reply) => {
+      const query = request.query as { days?: string };
+      const days = Math.min(Math.max(Number(query.days) || 30, 1), 365);
+      const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
+
+      const tickets = await prisma.ticket.findMany({
+        where: { createdAt: { gte: since } },
+        include: {
+          sector: true,
+          equipment: true,
+          requester: { select: { name: true } },
+          technician: { select: { name: true } },
+        },
+        orderBy: { createdAt: 'desc' },
+      });
+
+      const header = [
+        'Protocolo',
+        'Data Abertura',
+        'Titulo',
+        'Setor',
+        'Turno',
+        'Equipamento',
+        'Categoria',
+        'Urgencia',
+        'Status',
+        'Solicitante',
+        'Tecnico',
+      ].join(',');
+
+      const rows = tickets.map((t) =>
+        [
+          t.protocol,
+          t.createdAt.toISOString(),
+          t.title,
+          t.sector.name,
+          t.shift,
+          t.equipment?.assetCode ?? '',
+          t.category,
+          t.urgency,
+          t.status,
+          t.requester.name,
+          t.technician?.name ?? '',
+        ]
+          .map(escapeCsv)
+          .join(',')
+      );
+
+      const csv = '\uFEFF' + [header, ...rows].join('\n');
+
+      return reply
+        .header('Content-Type', 'text/csv; charset=utf-8')
+        .header('Content-Disposition', `attachment; filename="ti-conect-relatorio-${days}d.csv"`)
+        .send(csv);
+    }
+  );
+}

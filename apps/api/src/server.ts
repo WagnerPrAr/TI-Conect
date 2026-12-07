@@ -5,6 +5,7 @@ import jwt from '@fastify/jwt';
 import { authRoutes } from './routes/auth.js';
 import { ticketRoutes } from './routes/tickets.js';
 import { equipmentRoutes } from './routes/equipments.js';
+import { reportRoutes } from './routes/reports.js';
 
 const app = Fastify({ logger: true });
 
@@ -26,6 +27,7 @@ app.get('/health', async () => ({
 await app.register(authRoutes);
 await app.register(ticketRoutes);
 await app.register(equipmentRoutes);
+await app.register(reportRoutes);
 
 const port = Number(process.env.PORT ?? 3333);
 const host = '0.0.0.0';
