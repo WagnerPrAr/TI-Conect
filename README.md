@@ -6,18 +6,19 @@ O **TI Conect** é uma aplicação web **mobile-first** desenvolvida para centra
 
 ## Principais Recursos
 - **Login e Controle de Acesso (RBAC):** perfis de Usuário Comum, Técnico de TI, Supervisor e Gestor/Administrador.
+- **Gestão Administrativa (Admin):** CRUD completo de Usuários (ativação/desativação, alteração de perfil) e Setores.
 - **Checklist de Triagem:** validação prévia antes da abertura do ticket para reduzir chamados desnecessários e melhorar o diagnóstico.
 - **Gestão de Tickets e Urgência por Cores:** classificação em 5 níveis (Cinza, Verde, Amarelo, Laranja e Vermelho) e acompanhamento completo de status.
 - **Cadastro de Equipamentos por ID Único:** vínculo de chamados a ativos específicos (`CPU-001`, `IMP-002`, etc.) com histórico de manutenção.
-- **Alertas de Manutenção Preventiva, Chat Emergencial e Relatórios Gerenciais:** evolução prevista para prevenção de falhas recorrentes e apoio à tomada de decisão.
+- **Painel Gerencial Personalizável, Chat Emergencial e Alertas Preventivos:** os 8 relatórios gerenciais com exportação CSV e alertas automáticos ao atingir 5+ chamados em 30 dias.
 
 ## Stack Tecnológica (Fechada)
 - **Frontend (`apps/web`):** React 19 + TypeScript + Vite + Tailwind CSS v4 + Zustand + Sonner + Lucide Icons (**Inter** + **JetBrains Mono**, mobile-first com 4 temas via CSS tokens)
-- **Backend (`apps/api`):** Node.js + TypeScript + Fastify + Zod + JWT + bcryptjs
-- **Banco de Dados:** Prisma ORM (SQLite em dev local para agilidade; pronto para PostgreSQL / Supabase em produção)
-- **Versionamento:** Git & GitHub
+- **Backend (`apps/api`):** Node.js + TypeScript + Fastify + Zod + JWT + bcryptjs + Hardening OWASP
+- **Banco de Dados:** Prisma ORM (SQLite em dev local para agilidade; PostgreSQL em produção via Docker)
+- **Qualidade & Infra:** Testes automatizados (`node:test`), Docker Compose (PostgreSQL + API + Nginx) e GitHub Actions CI
 
-## Como Rodar Localmente (Sprint 1)
+## Como Rodar Localmente (Dev)
 ```bash
 # 1. Instalar dependências do monorepo
 npm install
@@ -31,6 +32,17 @@ npm run db:setup
 # 4. Rodar API (porta 3333) e Web (porta 5173) em terminais separados
 npm run dev:api
 npm run dev:web
+
+# 5. Executar build completo e testes automatizados da API
+npm run build
+npm test
+```
+
+## Como Rodar em Produção (Docker + PostgreSQL)
+```bash
+docker compose up --build -d
+# Web (Nginx): http://localhost:8080
+# API (Fastify): http://localhost:3333
 ```
 
 **Usuários de demonstração (senha `123456`):**
@@ -42,13 +54,15 @@ npm run dev:web
 ## Estrutura do Projeto
 ```text
 TI-Conect/
+├── .github/workflows/ci.yml  # Pipeline CI (build + testes automatizados)
 ├── apps/
-│   ├── api/          # Backend Fastify + TypeScript + Prisma
-│   └── web/          # Frontend React + TypeScript + Vite (mobile-first)
+│   ├── api/                  # Backend Fastify + TypeScript + Prisma + Dockerfile
+│   └── web/                  # Frontend React + TypeScript + Vite + Nginx + Dockerfile
 ├── docs/
 │   ├── PLANO_PROJETO.md
 │   └── ROTEIRO_APRESENTACAO_VIDEO.md
-├── package.json      # Monorepo npm workspaces
+├── docker-compose.yml        # Orquestração PostgreSQL + API + Web
+├── package.json              # Monorepo npm workspaces
 ├── .gitignore
 └── README.md
 ```

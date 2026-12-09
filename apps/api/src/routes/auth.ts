@@ -9,8 +9,34 @@ const loginSchema = z.object({
   password: z.string().min(4, 'Informe a senha.'),
 });
 
-export async function authRoutes(app: FastifyInstance) {
+const RATE_LIMIT_MAX_ATTEMPTS = 15;
+const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+
+export interface AuthRoutesOptions {
+  enableRateLimit?: boolean;
+}
+
+export async function authRoutes(app: FastifyInstance, options: AuthRoutesOptions = {}) {
+  const enableRateLimit = options.enableRateLimit ?? process.env.NODE_ENV !== 'test';
+  const failedAttempts = new Map<string, { count: number; resetAt: number }>();
+
   app.post('/auth/login', async (request, reply) => {
+    const now = Date.now();
+    const clientIp = request.ip || 'unknown';
+
+    if (enableRateLimit) {
+      const entry = failedAttempts.get(clientIp);
+      if (entry) {
+        if (entry.resetAt <= now) {
+          failedAttempts.delete(clientIp);
+        } else if (entry.count >= RATE_LIMIT_MAX_ATTEMPTS) {
+          return reply.status(429).send({
+            error: 'Muitas tentativas de login. Aguarde alguns minutos antes de tentar novamente.',
+          });
+        }
+      }
+    }
+
     const parsed = loginSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
@@ -22,14 +48,28 @@ export async function authRoutes(app: FastifyInstance) {
       include: { sector: true },
     });
 
+    const recordFailure = () => {
+      if (!enableRateLimit) return;
+      const cur = failedAttempts.get(clientIp);
+      if (!cur || cur.resetAt <= now) {
+        failedAttempts.set(clientIp, { count: 1, resetAt: now + RATE_LIMIT_WINDOW_MS });
+      } else {
+        cur.count += 1;
+      }
+    };
+
     if (!user || !user.active) {
+      recordFailure();
       return reply.status(401).send({ error: 'E-mail ou senha incorretos.' });
     }
 
     const validPassword = await bcrypt.compare(password, user.passwordHash);
     if (!validPassword) {
+      recordFailure();
       return reply.status(401).send({ error: 'E-mail ou senha incorretos.' });
     }
+
+    failedAttempts.delete(clientIp);
 
     const payload: AuthUserPayload = {
       sub: user.id,

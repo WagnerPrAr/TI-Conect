@@ -17,6 +17,8 @@ const resolvedTriageSchema = z.object({
   answers: triageAnswersSchema,
 });
 
+const ALLOWED_IMAGE_DATA_URL = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
+
 const createTicketSchema = z.object({
   title: z.string().trim().min(4, 'Descreva um título curto (mínimo 4 caracteres).').max(120),
   description: z.string().trim().min(8, 'Detalhe o problema (mínimo 8 caracteres).').max(2000),
@@ -25,7 +27,15 @@ const createTicketSchema = z.object({
   sectorId: z.coerce.number().int().positive('Selecione o setor.'),
   shift: z.string().trim().min(2, 'Informe o turno.'),
   equipmentId: z.coerce.number().int().positive().nullable().optional(),
-  attachmentDataUrl: z.string().max(1_500_000, 'Anexo muito grande (máx ~1 MB).').nullable().optional(),
+  attachmentDataUrl: z
+    .string()
+    .max(1_500_000, 'Anexo muito grande (máx ~1 MB).')
+    .refine(
+      (val) => !val || ALLOWED_IMAGE_DATA_URL.test(val),
+      'Formato de imagem inválido. Envie PNG, JPG, WEBP ou GIF.'
+    )
+    .nullable()
+    .optional(),
   triageAnswers: triageAnswersSchema.optional(),
 });
 
@@ -43,12 +53,20 @@ const createChatSchema = z.object({
 });
 
 async function generateProtocol(): Promise<string> {
-  const last = await prisma.ticket.findFirst({
-    orderBy: { id: 'desc' },
-    select: { id: true },
+  const existing = await prisma.ticket.findMany({
+    select: { protocol: true },
   });
-  const nextNumber = 483 + (last?.id ?? 0);
-  return `TC-${String(nextNumber).padStart(4, '0')}`;
+  let maxNumber = 482;
+  for (const row of existing) {
+    const match = /^TC-(\d+)$/.exec(row.protocol);
+    if (match) {
+      const num = Number(match[1]);
+      if (Number.isFinite(num) && num > maxNumber) {
+        maxNumber = num;
+      }
+    }
+  }
+  return `TC-${String(maxNumber + 1).padStart(4, '0')}`;
 }
 
 async function getTicketForUser(id: number, user: AuthUserPayload) {

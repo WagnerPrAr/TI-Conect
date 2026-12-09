@@ -7,8 +7,11 @@
     "dev": "tsx watch src/server.ts",
     "build": "tsc",
     "start": "node dist/server.js",
+    "test": "DATABASE_URL=\"file:./test.db\" npx prisma db push --force-reset --skip-generate && DATABASE_URL=\"file:./test.db\" NODE_ENV=test node --import tsx --test test/api.test.ts",
     "db:generate": "prisma generate",
+    "db:generate:pg": "prisma generate --schema=prisma/schema.postgres.prisma",
     "db:push": "prisma db push",
+    "db:push:pg": "prisma db push --schema=prisma/schema.postgres.prisma",
     "db:seed": "tsx prisma/seed.ts"
   },
   "dependencies": {

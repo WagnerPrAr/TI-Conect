@@ -36,6 +36,10 @@ test-results/
 *.sqlite
 *.sqlite3
 *.db
+*.db-journal
+*.db-shm
+*.db-wal
+test.db*
 uploads/
 !uploads/.gitkeep
 

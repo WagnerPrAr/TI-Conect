@@ -264,11 +264,11 @@ export function EquipmentsView() {
               className="flex flex-col justify-between gap-3 rounded-2xl border p-4"
               style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
             >
-              <div className="space-y-1">
+              <div className="min-w-0 space-y-1">
                 <div className="flex items-center justify-between gap-2">
-                  <span className="font-mono-code text-sm font-bold">{eq.assetCode}</span>
+                  <span className="font-mono-code break-all text-sm font-bold">{eq.assetCode}</span>
                   <span
-                    className="rounded-md border px-2 py-0.5 text-xs font-medium"
+                    className="shrink-0 rounded-md border px-2 py-0.5 text-xs font-medium"
                     style={{
                       backgroundColor: 'var(--bg)',
                       borderColor: 'var(--border)',
@@ -278,10 +278,10 @@ export function EquipmentsView() {
                     {EQ_STATUS[eq.status] ?? eq.status}
                   </span>
                 </div>
-                <p className="text-sm font-semibold">
+                <p className="break-words text-sm font-semibold">
                   {eq.type} · {eq.model}
                 </p>
-                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                <p className="break-words text-xs" style={{ color: 'var(--text-muted)' }}>
                   Setor: {eq.sector.name} · {eq.totalTickets} chamado(s) no total ({eq.ticketsLast30d}{' '}
                   nos últimos 30d)
                 </p>

@@ -1,0 +1,44 @@
+services:
+  db:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-ticonect}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ticonect_dev}
+      POSTGRES_DB: ${POSTGRES_DB:-ticonect}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ticonect} -d ${POSTGRES_DB:-ticonect}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      PORT: 3333
+      DATABASE_URL: postgresql://${POSTGRES_USER:-ticonect}:${POSTGRES_PASSWORD:-ticonect_dev}@db:5432/${POSTGRES_DB:-ticonect}
+      JWT_SECRET: ${JWT_SECRET:-ti-conect-prod-secret-change-me}
+      CORS_ORIGIN: ${CORS_ORIGIN:-http://localhost:8080}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "3333:3333"
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      - api
+    ports:
+      - "8080:80"
+
+volumes:
+  pgdata:

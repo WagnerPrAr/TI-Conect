@@ -2,8 +2,9 @@ import { useEffect, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
+import { AdminUsersPanel } from './AdminUsersPanel';
 
-type ReportTab = 'overview' | 'equipments' | 'team' | 'reports';
+type ReportTab = 'overview' | 'equipments' | 'team' | 'reports' | 'admin';
 
 interface SummaryData {
   periodDays: number;
@@ -64,7 +65,7 @@ function loadPrefs(): WidgetPrefs {
 }
 
 export function ManagementDashboard() {
-  const { token } = useAuthStore();
+  const { token, user } = useAuthStore();
   const [days, setDays] = useState(30);
   const [tab, setTab] = useState<ReportTab>('overview');
   const [data, setData] = useState<SummaryData | null>(null);
@@ -234,6 +235,7 @@ export function ManagementDashboard() {
             ['equipments', `Equipamentos & Preventiva (${openAlerts.length})`],
             ['team', 'Equipe & Turnos'],
             ['reports', '8 Relatórios'],
+            ...(user?.role === 'ADMIN' ? [['admin', 'Usuários & Setores'] as const] : []),
           ] as const
         ).map(([id, label]) => {
           const active = tab === id;
@@ -254,7 +256,9 @@ export function ManagementDashboard() {
         })}
       </div>
 
-      {loading || !data ? (
+      {tab === 'admin' && user?.role === 'ADMIN' ? (
+        <AdminUsersPanel />
+      ) : loading || !data ? (
         <p className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
           Consolidando indicadores...
         </p>
@@ -484,16 +488,16 @@ export function ManagementDashboard() {
                     {data.byEquipment.map((eq) => (
                       <div
                         key={eq.assetCode}
-                        className="flex items-center justify-between rounded-xl border p-3 text-xs"
+                        className="flex items-center justify-between gap-2 rounded-xl border p-3 text-xs"
                         style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
                       >
-                        <div>
+                        <div className="min-w-0 flex-1 break-words">
                           <span className="font-mono-code font-bold">{eq.assetCode}</span>
                           <span className="mx-1.5">·</span>
                           <span>{eq.model}</span>
                           <div style={{ color: 'var(--text-muted)' }}>Setor: {eq.sector}</div>
                         </div>
-                        <strong className="text-sm">{eq.count} chamado(s)</strong>
+                        <strong className="shrink-0 text-sm">{eq.count} chamado(s)</strong>
                       </div>
                     ))}
                   </div>

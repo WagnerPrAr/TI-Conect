@@ -1,0 +1,119 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model Sector {
+  id         Int         @id @default(autoincrement())
+  name       String      @unique
+  users      User[]
+  equipments Equipment[]
+  tickets    Ticket[]
+  createdAt  DateTime    @default(now())
+}
+
+model User {
+  id               Int           @id @default(autoincrement())
+  name             String
+  email            String        @unique
+  passwordHash     String
+  /// USER | TECH | SUPERVISOR | ADMIN
+  role             String        @default("USER")
+  shift            String        @default("1º Turno")
+  active           Boolean       @default(true)
+  sectorId         Int?
+  sector           Sector?       @relation(fields: [sectorId], references: [id])
+  requestedTickets Ticket[]      @relation("RequesterTickets")
+  assignedTickets  Ticket[]      @relation("TechnicianTickets")
+  ticketLogs       TicketLog[]
+  chatMessages     ChatMessage[]
+  createdAt        DateTime      @default(now())
+}
+
+model Equipment {
+  id         Int               @id @default(autoincrement())
+  assetCode  String            @unique
+  type       String
+  model      String
+  /// ACTIVE | MAINTENANCE | RETIRED
+  status     String            @default("ACTIVE")
+  sectorId   Int
+  sector     Sector            @relation(fields: [sectorId], references: [id])
+  tickets    Ticket[]
+  alerts     PreventiveAlert[]
+  createdAt  DateTime          @default(now())
+}
+
+model Ticket {
+  id             Int             @id @default(autoincrement())
+  protocol       String          @unique
+  title          String
+  description    String
+  category       String
+  shift          String
+  /// NONE | LOW | MEDIUM | HIGH | CRITICAL
+  urgency        String          @default("MEDIUM")
+  /// OPEN | ANALYZING | IN_PROGRESS | WAITING_RESOURCE | CLOSED | CANCELED
+  status         String          @default("OPEN")
+  attachmentPath String?
+  requesterId    Int
+  requester      User            @relation("RequesterTickets", fields: [requesterId], references: [id])
+  technicianId   Int?
+  technician     User?           @relation("TechnicianTickets", fields: [technicianId], references: [id])
+  equipmentId    Int?
+  equipment      Equipment?      @relation(fields: [equipmentId], references: [id])
+  sectorId       Int
+  sector         Sector          @relation(fields: [sectorId], references: [id])
+  triage         TriageResponse?
+  logs           TicketLog[]
+  chatMessages   ChatMessage[]
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+  closedAt       DateTime?
+}
+
+model TriageResponse {
+  id               Int      @id @default(autoincrement())
+  ticketId         Int?     @unique
+  ticket           Ticket?  @relation(fields: [ticketId], references: [id])
+  answersJson      String
+  resolvedAtTriage Boolean  @default(false)
+  createdAt        DateTime @default(now())
+}
+
+model TicketLog {
+  id        Int      @id @default(autoincrement())
+  ticketId  Int
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  authorId  Int
+  author    User     @relation(fields: [authorId], references: [id])
+  oldStatus String?
+  newStatus String?
+  note      String
+  createdAt DateTime @default(now())
+}
+
+model PreventiveAlert {
+  id            Int       @id @default(autoincrement())
+  equipmentId   Int
+  equipment     Equipment @relation(fields: [equipmentId], references: [id])
+  incidentCount Int
+  reason        String
+  /// OPEN | ACKNOWLEDGED | RESOLVED
+  status        String    @default("OPEN")
+  createdAt     DateTime  @default(now())
+}
+
+model ChatMessage {
+  id        Int      @id @default(autoincrement())
+  ticketId  Int
+  ticket    Ticket   @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  senderId  Int
+  sender    User     @relation(fields: [senderId], references: [id])
+  message   String
+  createdAt DateTime @default(now())
+}

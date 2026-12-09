@@ -341,8 +341,8 @@ export function HomePage() {
                           className="w-1.5 shrink-0"
                           style={{ backgroundColor: getUrgencyBarColor(t.urgency) }}
                         />
-                        <div className="flex flex-1 flex-col justify-between gap-2 p-3.5 sm:flex-row sm:items-center">
-                          <div className="space-y-1">
+                        <div className="flex min-w-0 flex-1 flex-col justify-between gap-2 p-3.5 sm:flex-row sm:items-center">
+                          <div className="min-w-0 flex-1 space-y-1">
                             <div
                               className="flex flex-wrap items-center gap-2 text-xs"
                               style={{ color: 'var(--text-muted)' }}
@@ -362,15 +362,15 @@ export function HomePage() {
                                 </>
                               )}
                               <span>·</span>
-                              <span>{t.sector.name}</span>
+                              <span className="break-words">{t.sector.name}</span>
                             </div>
-                            <h3 className="text-sm font-semibold">{t.title}</h3>
-                            <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                            <h3 className="break-words text-sm font-semibold">{t.title}</h3>
+                            <p className="break-words text-xs" style={{ color: 'var(--text-muted)' }}>
                               Solicitante: {t.requester.name} ({t.requester.shift})
                             </p>
                           </div>
 
-                          <div className="flex items-center justify-between gap-2 sm:flex-col sm:items-end">
+                          <div className="flex shrink-0 items-center justify-between gap-2 sm:flex-col sm:items-end">
                             <UrgencyBadge level={t.urgency} />
                             <span
                               className="rounded-md border px-2 py-0.5 text-xs font-medium"
