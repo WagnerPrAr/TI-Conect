@@ -2,6 +2,7 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { requireRoles } from '../middleware/auth.js';
+import { computeSlaState } from '../lib/sla.js';
 
 const updateAlertSchema = z.object({
   status: z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED']),
@@ -73,6 +74,11 @@ export async function reportRoutes(app: FastifyInstance) {
       };
       // 5. Por técnico
       const techMap = new Map<string, { name: string; total: number; closed: number }>();
+      // SLA counters
+      let slaMet = 0;
+      let slaBreached = 0;
+      let slaAtRisk = 0;
+      let slaOnTrack = 0;
 
       for (const t of tickets) {
         if (t.status === 'CLOSED') {
@@ -86,6 +92,12 @@ export async function reportRoutes(app: FastifyInstance) {
         } else {
           pending++;
         }
+
+        const sla = computeSlaState(t);
+        if (sla.status === 'MET') slaMet++;
+        else if (sla.status === 'BREACHED') slaBreached++;
+        else if (sla.status === 'AT_RISK') slaAtRisk++;
+        else if (sla.status === 'ON_TRACK') slaOnTrack++;
 
         sectorMap.set(t.sector.name, (sectorMap.get(t.sector.name) ?? 0) + 1);
 
@@ -121,6 +133,12 @@ export async function reportRoutes(app: FastifyInstance) {
       const retentionRate =
         totalTriages > 0 ? Math.round((resolvedAtTriage / totalTriages) * 100) : 0;
 
+      const totalNonCanceledSla = slaMet + slaBreached + slaAtRisk + slaOnTrack;
+      const complianceRate =
+        totalNonCanceledSla > 0
+          ? Math.round(((totalNonCanceledSla - slaBreached) / totalNonCanceledSla) * 100)
+          : 100;
+
       return {
         periodDays: days,
         totalTickets: tickets.length,
@@ -128,6 +146,13 @@ export async function reportRoutes(app: FastifyInstance) {
         avgResolutionMinutes: Math.round(avgResolutionMinutes),
         avgResolutionFormatted: formatDuration(avgResolutionMinutes),
         triageStats: { resolvedAtTriage, totalTriages, retentionRate },
+        slaStats: {
+          met: slaMet,
+          breached: slaBreached,
+          atRisk: slaAtRisk,
+          onTrack: slaOnTrack,
+          complianceRate,
+        },
         bySector: Array.from(sectorMap.entries())
           .map(([name, count]) => ({ name, count }))
           .sort((a, b) => b.count - a.count),
@@ -196,6 +221,7 @@ export async function reportRoutes(app: FastifyInstance) {
         'Categoria',
         'Urgencia',
         'Status',
+        'SLA Status',
         'Solicitante',
         'Tecnico',
       ].join(',');
@@ -211,6 +237,7 @@ export async function reportRoutes(app: FastifyInstance) {
           t.category,
           t.urgency,
           t.status,
+          computeSlaState(t).status,
           t.requester.name,
           t.technician?.name ?? '',
         ]

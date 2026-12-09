@@ -77,6 +77,15 @@ async function main() {
     equipments[eq.assetCode] = record.id;
   }
 
+  const slaDueHours: Record<string, number> = {
+    CRITICAL: 2,
+    HIGH: 8,
+    MEDIUM: 24,
+    LOW: 48,
+    NONE: 72,
+  };
+  const hoursFromNow = (h: number) => new Date(Date.now() + h * 60 * 60 * 1000);
+
   const ticketsData = [
     {
       protocol: 'TC-0482',
@@ -90,6 +99,8 @@ async function main() {
       technicianId: users['TECH'],
       equipmentId: equipments['SRV-001'],
       sectorId: sectors['Produção'],
+      firstResponseAt: new Date(),
+      slaDueAt: hoursFromNow(slaDueHours.CRITICAL),
     },
     {
       protocol: 'TC-0481',
@@ -103,6 +114,8 @@ async function main() {
       technicianId: users['TECH'],
       equipmentId: equipments['IMP-002'],
       sectorId: sectors['Logística'],
+      firstResponseAt: new Date(),
+      slaDueAt: hoursFromNow(slaDueHours.HIGH),
     },
     {
       protocol: 'TC-0479',
@@ -115,6 +128,7 @@ async function main() {
       requesterId: users['USER'],
       equipmentId: equipments['CPU-014'],
       sectorId: sectors['Produção'],
+      slaDueAt: hoursFromNow(slaDueHours.MEDIUM),
     },
     {
       protocol: 'TC-0468',
@@ -128,16 +142,60 @@ async function main() {
       technicianId: users['TECH'],
       equipmentId: equipments['CPU-014'],
       sectorId: sectors['Produção'],
+      firstResponseAt: new Date(),
       closedAt: new Date(),
+      slaDueAt: hoursFromNow(slaDueHours.LOW),
     },
   ];
 
   for (const t of ticketsData) {
     await prisma.ticket.upsert({
       where: { protocol: t.protocol },
-      update: {},
+      update: { slaDueAt: t.slaDueAt },
       create: t,
     });
+  }
+
+  const articlesData = [
+    {
+      title: 'Impressora de etiquetas travando ou sem puxar papel',
+      category: 'Impressora',
+      summary: 'Verificações rápidas para destravar rolo de etiquetas e recalibrar o sensor.',
+      steps:
+        '1. Desligue a impressora na chave lateral e aguarde 10 segundos.\n2. Abra a tampa superior e verifique se há pedaço de etiqueta preso no rolete.\n3. Feche a tampa até ouvir o clique e pressione o botão FEED por 3 segundos para recalibrar.',
+    },
+    {
+      title: 'Sistema ERP ou tela de apontamento muito lenta',
+      category: 'Software',
+      summary: 'Como limpar cache do navegador e liberar memória sem perder seu login.',
+      steps:
+        '1. Feche abas não utilizadas no navegador.\n2. Pressione Ctrl+Shift+R para recarregar o sistema ignorando cache antigo.\n3. Se continuar lento para todo o setor, abra um chamado informando o horário.',
+    },
+    {
+      title: 'Sem acesso à internet ou rede interna no setor',
+      category: 'Rede / Internet',
+      summary: 'Checagem rápida de cabo de rede e impacto coletivo antes de acionar a TI.',
+      steps:
+        '1. Confira se o cabo azul/cinza de rede atrás do computador está encaixado com a luz acesa.\n2. Pergunte a um colega próximo se o sistema também caiu para ele.\n3. Se afetar mais de uma pessoa, abra chamado com urgência Crítica.',
+    },
+    {
+      title: 'Segundo monitor sem imagem ou resolução incorreta',
+      category: 'Hardware',
+      summary: 'Atalho rápido do Windows para reativar a segunda tela.',
+      steps:
+        '1. Confira se o cabo de força e o cabo HDMI/DisplayPort do monitor estão firmes.\n2. Pressione as teclas Windows + P e escolha "Estender".\n3. Caso a tela pisque e apague novamente, registre o chamado com o ID do monitor.',
+    },
+  ];
+
+  for (const art of articlesData) {
+    const exists = await prisma.knowledgeArticle.findFirst({
+      where: { title: art.title },
+    });
+    if (!exists) {
+      await prisma.knowledgeArticle.create({
+        data: { ...art, authorId: users['TECH'] },
+      });
+    }
   }
 
   console.log('Seed concluído! Usuários demo (senha: 123456):');

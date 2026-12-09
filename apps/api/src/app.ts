@@ -6,6 +6,8 @@ import { ticketRoutes } from './routes/tickets.js';
 import { equipmentRoutes } from './routes/equipments.js';
 import { reportRoutes } from './routes/reports.js';
 import { adminRoutes } from './routes/admin.js';
+import { eventRoutes } from './routes/events.js';
+import { knowledgeRoutes } from './routes/knowledge.js';
 
 export interface BuildAppOptions {
   logger?: boolean;
@@ -47,6 +49,8 @@ export async function buildApp(options: BuildAppOptions = {}) {
   await app.register(equipmentRoutes);
   await app.register(reportRoutes);
   await app.register(adminRoutes);
+  await app.register(eventRoutes);
+  await app.register(knowledgeRoutes);
 
   return app;
 }

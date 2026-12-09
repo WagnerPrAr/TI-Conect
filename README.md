@@ -7,10 +7,11 @@ O **TI Conect** é uma aplicação web **mobile-first** desenvolvida para centra
 ## Principais Recursos
 - **Login e Controle de Acesso (RBAC):** perfis de Usuário Comum, Técnico de TI, Supervisor e Gestor/Administrador.
 - **Gestão Administrativa (Admin):** CRUD completo de Usuários (ativação/desativação, alteração de perfil) e Setores.
-- **Checklist de Triagem:** validação prévia antes da abertura do ticket para reduzir chamados desnecessários e melhorar o diagnóstico.
-- **Gestão de Tickets e Urgência por Cores:** classificação em 5 níveis (Cinza, Verde, Amarelo, Laranja e Vermelho) e acompanhamento completo de status.
+- **Checklist de Triagem + Base de Conhecimento (FAQ):** soluções rápidas pesquisáveis antes da abertura do ticket para reduzir chamados desnecessários e melhorar o diagnóstico.
+- **Gestão de Tickets, Urgência por Cores e SLA:** classificação em 5 níveis (Cinza, Verde, Amarelo, Laranja e Vermelho) com metas de resposta/resolução e acompanhamento em tempo real.
+- **Notificações em Tempo Real (SSE):** sino de eventos ao vivo, atualização automática da fila e Chat Emergencial instantâneo em chamados críticos.
 - **Cadastro de Equipamentos por ID Único:** vínculo de chamados a ativos específicos (`CPU-001`, `IMP-002`, etc.) com histórico de manutenção.
-- **Painel Gerencial Personalizável, Chat Emergencial e Alertas Preventivos:** os 8 relatórios gerenciais com exportação CSV e alertas automáticos ao atingir 5+ chamados em 30 dias.
+- **Painel Gerencial Personalizável e Alertas Preventivos:** os 8 relatórios gerenciais, conformidade de SLA, exportação CSV e alertas automáticos ao atingir 5+ chamados em 30 dias.
 
 ## Stack Tecnológica (Fechada)
 - **Frontend (`apps/web`):** React 19 + TypeScript + Vite + Tailwind CSS v4 + Zustand + Sonner + Lucide Icons (**Inter** + **JetBrains Mono**, mobile-first com 4 temas via CSS tokens)

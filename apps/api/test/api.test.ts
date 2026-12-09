@@ -365,4 +365,160 @@ describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
     assert.match(String(csvRes.headers['content-type']), /text\/csv/);
     assert.match(csvRes.body, /Protocolo,Data Abertura,Titulo/);
   });
+
+  it('6. SLA por urgência, firstResponseAt e conformidade nos relatórios/CSV', async () => {
+    const listRes = await app.inject({
+      method: 'GET',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${techToken}` },
+    });
+    assert.equal(listRes.statusCode, 200);
+    const list = listRes.json() as Array<{
+      id: number;
+      urgency: string;
+      sla: { targetMinutes: number; status: string };
+    }>;
+
+    const critical = list.find((t) => t.urgency === 'CRITICAL');
+    const low = list.find((t) => t.urgency === 'LOW');
+    assert.ok(critical);
+    assert.ok(low);
+    assert.equal(critical.sla.targetMinutes, 120);
+    assert.equal(low.sla.targetMinutes, 2880);
+
+    const detailRes = await app.inject({
+      method: 'GET',
+      url: `/tickets/${critical.id}`,
+      headers: { authorization: `Bearer ${techToken}` },
+    });
+    assert.equal(detailRes.statusCode, 200);
+    assert.ok(detailRes.json().firstResponseAt);
+
+    const summaryRes = await app.inject({
+      method: 'GET',
+      url: '/reports/summary?days=30',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(summaryRes.statusCode, 200);
+    const summary = summaryRes.json();
+    assert.equal(typeof summary.slaStats.complianceRate, 'number');
+
+    const csvRes = await app.inject({
+      method: 'GET',
+      url: '/reports/export.csv?days=30',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(csvRes.statusCode, 200);
+    assert.match(csvRes.body, /SLA Status/);
+  });
+
+  it('7. Base de Conhecimento (FAQ): criação restrita à TI/Admin, busca e exclusão', async () => {
+    const forbiddenRes = await app.inject({
+      method: 'POST',
+      url: '/knowledge',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        title: 'Tentativa não autorizada',
+        category: 'Software',
+        summary: 'Usuário comum não deve publicar artigo',
+        steps: '1. Passo de teste inválido.',
+      },
+    });
+    assert.equal(forbiddenRes.statusCode, 403);
+
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/knowledge',
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: {
+        title: 'Reiniciar spooler de impressão',
+        category: 'Impressora',
+        summary: 'Solução para fila travada no Windows.',
+        steps: '1. Pressione Win+R.\n2. Reinicie o serviço Spooler.',
+      },
+    });
+    assert.equal(createRes.statusCode, 201);
+    const articleId = createRes.json().id as number;
+
+    const searchRes = await app.inject({
+      method: 'GET',
+      url: '/knowledge?q=spooler',
+      headers: { authorization: `Bearer ${userToken}` },
+    });
+    assert.equal(searchRes.statusCode, 200);
+    const articles = searchRes.json() as Array<{ id: number; title: string }>;
+    assert.ok(articles.some((a) => a.id === articleId));
+
+    const delRes = await app.inject({
+      method: 'DELETE',
+      url: `/knowledge/${articleId}`,
+      headers: { authorization: `Bearer ${techToken}` },
+    });
+    assert.equal(delRes.statusCode, 200);
+    assert.equal(delRes.json().deleted, true);
+  });
+
+  it('8. Tempo Real (SSE /events): auth obrigatória e entrega de ticket:created', async () => {
+    const unauth = await app.inject({ method: 'GET', url: '/events' });
+    assert.equal(unauth.statusCode, 401);
+
+    const sseApp = await buildApp({ logger: false, enableRateLimit: false });
+    const baseUrl = await sseApp.listen({ port: 0, host: '127.0.0.1' });
+    const controller = new AbortController();
+
+    try {
+      const response = await fetch(`${baseUrl}/events?token=${encodeURIComponent(techToken)}`, {
+        signal: controller.signal,
+      });
+      assert.equal(response.status, 200);
+      assert.match(String(response.headers.get('content-type')), /text\/event-stream/);
+      assert.ok(response.body);
+
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+
+      const readUntil = async (needle: string) => {
+        const deadline = Date.now() + 5000;
+        while (!buffer.includes(needle)) {
+          if (Date.now() > deadline) {
+            throw new Error(`Timeout aguardando "${needle}" no stream SSE. Recebido:\n${buffer}`);
+          }
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+        }
+      };
+
+      await readUntil('event: connected');
+
+      const ticketRes = await sseApp.inject({
+        method: 'POST',
+        url: '/tickets',
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: {
+          title: 'Chamado SSE tempo real',
+          description: 'Verificando entrega instantânea via Server-Sent Events',
+          category: 'Rede / Internet',
+          urgency: 'CRITICAL',
+          sectorId: prodSectorId,
+          shift: '1º Turno',
+        },
+      });
+      assert.equal(ticketRes.statusCode, 201);
+
+      await readUntil('event: ticket:created');
+      assert.match(buffer, /Chamado SSE tempo real/);
+
+      controller.abort();
+      try {
+        await reader.cancel();
+      } catch {
+        // Ignore abort cancel error
+      }
+    } finally {
+      controller.abort();
+      await sseApp.close();
+    }
+  });
 });

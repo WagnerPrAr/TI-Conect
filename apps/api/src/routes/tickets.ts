@@ -2,6 +2,8 @@ import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { authenticate, type AuthUserPayload } from '../middleware/auth.js';
+import { computeSlaDueAt, computeSlaState } from '../lib/sla.js';
+import { emitRealtimeEvent } from '../lib/eventBus.js';
 
 const URGENCY_WEIGHT: Record<string, number> = {
   CRITICAL: 5,
@@ -93,7 +95,13 @@ async function getTicketForUser(id: number, user: AuthUserPayload) {
   if (user.role === 'USER' && ticket.requesterId !== user.sub) {
     return { error: 403 as const, ticket: null };
   }
-  return { error: null, ticket };
+  return {
+    error: null,
+    ticket: {
+      ...ticket,
+      sla: computeSlaState(ticket),
+    },
+  };
 }
 
 export async function ticketRoutes(app: FastifyInstance) {
@@ -118,9 +126,12 @@ export async function ticketRoutes(app: FastifyInstance) {
       orderBy: { createdAt: 'desc' },
     });
 
-    return tickets.sort(
-      (a, b) => (URGENCY_WEIGHT[b.urgency] ?? 0) - (URGENCY_WEIGHT[a.urgency] ?? 0)
-    );
+    return tickets
+      .sort((a, b) => (URGENCY_WEIGHT[b.urgency] ?? 0) - (URGENCY_WEIGHT[a.urgency] ?? 0))
+      .map((t) => ({
+        ...t,
+        sla: computeSlaState(t),
+      }));
   });
 
   app.get('/tickets/:id', { preHandler: [authenticate] }, async (request, reply) => {
@@ -173,6 +184,8 @@ export async function ticketRoutes(app: FastifyInstance) {
     } = parsed.data;
 
     const protocol = await generateProtocol();
+    const now = new Date();
+    const slaDueAt = computeSlaDueAt(urgency, now);
 
     const created = await prisma.ticket.create({
       data: {
@@ -186,7 +199,8 @@ export async function ticketRoutes(app: FastifyInstance) {
         shift,
         requesterId: user.sub,
         equipmentId: equipmentId ?? null,
-        attachmentPath: attachmentDataUrl ?? null,
+        attachmentPath: attachmentDataUrl || null,
+        slaDueAt,
         triage: triageAnswers
           ? {
               create: {
@@ -209,6 +223,16 @@ export async function ticketRoutes(app: FastifyInstance) {
         requester: { select: { id: true, name: true, shift: true } },
         technician: { select: { id: true, name: true } },
       },
+    });
+
+    emitRealtimeEvent({
+      type: 'ticket:created',
+      ticketId: created.id,
+      protocol: created.protocol,
+      title: created.title,
+      urgency: created.urgency,
+      sectorId: created.sectorId,
+      requesterId: created.requesterId,
     });
 
     let preventiveAlertCreated = false;
@@ -234,12 +258,20 @@ export async function ticketRoutes(app: FastifyInstance) {
             },
           });
           preventiveAlertCreated = true;
+
+          emitRealtimeEvent({
+            type: 'alert:created',
+            equipmentId: created.equipmentId,
+            assetCode: created.equipment?.assetCode ?? '',
+            incidentCount: recentCount,
+          });
         }
       }
     }
 
     return reply.status(201).send({
       ...created,
+      sla: computeSlaState(created),
       preventiveAlertCreated,
     });
   });
@@ -279,6 +311,7 @@ export async function ticketRoutes(app: FastifyInstance) {
       data: {
         status: parsed.data.status,
         technicianId: isTechOrAdmin ? user.sub : existing.technicianId,
+        firstResponseAt: isTechOrAdmin && !existing.firstResponseAt ? new Date() : existing.firstResponseAt,
         closedAt: isClosing ? new Date() : null,
         logs: {
           create: {
@@ -292,6 +325,16 @@ export async function ticketRoutes(app: FastifyInstance) {
           },
         },
       },
+    });
+
+    emitRealtimeEvent({
+      type: 'ticket:updated',
+      ticketId: existing.id,
+      protocol: existing.protocol,
+      status: parsed.data.status,
+      urgency: existing.urgency,
+      sectorId: existing.sectorId,
+      requesterId: existing.requesterId,
     });
 
     const refreshed = await getTicketForUser(id, user);
@@ -311,6 +354,13 @@ export async function ticketRoutes(app: FastifyInstance) {
     const check = await getTicketForUser(id, user);
     if (check.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
     if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
+
+    if ((user.role === 'TECH' || user.role === 'ADMIN') && !check.ticket!.firstResponseAt) {
+      await prisma.ticket.update({
+        where: { id },
+        data: { firstResponseAt: new Date() },
+      });
+    }
 
     const log = await prisma.ticketLog.create({
       data: {
@@ -338,10 +388,18 @@ export async function ticketRoutes(app: FastifyInstance) {
     if (check.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
     if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
 
-    if (check.ticket!.urgency !== 'CRITICAL') {
+    const ticket = check.ticket!;
+    if (ticket.urgency !== 'CRITICAL') {
       return reply
         .status(400)
         .send({ error: 'O Chat Emergencial é exclusivo para chamados de urgência Crítica.' });
+    }
+
+    if ((user.role === 'TECH' || user.role === 'ADMIN') && !ticket.firstResponseAt) {
+      await prisma.ticket.update({
+        where: { id },
+        data: { firstResponseAt: new Date() },
+      });
     }
 
     const message = await prisma.chatMessage.create({
@@ -351,6 +409,17 @@ export async function ticketRoutes(app: FastifyInstance) {
         message: parsed.data.message,
       },
       include: { sender: { select: { id: true, name: true, role: true } } },
+    });
+
+    emitRealtimeEvent({
+      type: 'chat:message',
+      ticketId: ticket.id,
+      protocol: ticket.protocol,
+      senderId: user.sub,
+      senderName: message.sender.name,
+      message: message.message,
+      sectorId: ticket.sectorId,
+      requesterId: ticket.requesterId,
     });
 
     return reply.status(201).send(message);

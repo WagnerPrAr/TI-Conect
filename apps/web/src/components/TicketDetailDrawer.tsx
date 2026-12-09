@@ -3,6 +3,7 @@ import { MessageSquareWarning, Send, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
 import { UrgencyBadge } from './UrgencyBadge';
+import { SlaBadge, type SlaState } from './SlaBadge';
 
 interface TicketDetail {
   id: number;
@@ -13,6 +14,7 @@ interface TicketDetail {
   shift: string;
   urgency: string;
   status: string;
+  sla?: SlaState;
   attachmentPath: string | null;
   createdAt: string;
   sector: { name: string };
@@ -38,6 +40,7 @@ interface TicketDetail {
 
 interface TicketDetailDrawerProps {
   ticketId: number;
+  realtimeTick?: number;
   onClose: () => void;
   onUpdated: () => void;
 }
@@ -59,7 +62,12 @@ const TRIAGE_LABELS: Record<string, string> = {
   affects_others: 'Afeta outros colegas',
 };
 
-export function TicketDetailDrawer({ ticketId, onClose, onUpdated }: TicketDetailDrawerProps) {
+export function TicketDetailDrawer({
+  ticketId,
+  realtimeTick,
+  onClose,
+  onUpdated,
+}: TicketDetailDrawerProps) {
   const { token, user } = useAuthStore();
   const [ticket, setTicket] = useState<TicketDetail | null>(null);
   const [loading, setLoading] = useState(true);
@@ -95,10 +103,16 @@ export function TicketDetailDrawer({ ticketId, onClose, onUpdated }: TicketDetai
     loadDetail();
   }, [ticketId, token]);
 
-  // Atualização leve a cada 4s quando o Chat Emergencial está aberto
+  useEffect(() => {
+    if (realtimeTick) {
+      loadDetail(true);
+    }
+  }, [realtimeTick]);
+
+  // Fallback lento caso o SSE esteja desconectado enquanto o Chat Emergencial está aberto
   useEffect(() => {
     if (activePanel !== 'chat') return;
-    const timer = setInterval(() => loadDetail(true), 4000);
+    const timer = setInterval(() => loadDetail(true), 20000);
     return () => clearInterval(timer);
   }, [activePanel, ticketId, token]);
 
@@ -213,8 +227,9 @@ export function TicketDetailDrawer({ ticketId, onClose, onUpdated }: TicketDetai
                   </span>
                 )}
                 <UrgencyBadge level={ticket.urgency} />
+                <SlaBadge sla={ticket.sla} />
               </div>
-              <h2 className="text-base font-bold leading-snug">{ticket.title}</h2>
+              <h2 className="break-words text-base font-bold leading-snug">{ticket.title}</h2>
             </div>
           ) : (
             <div className="text-sm font-semibold">Detalhes do Chamado</div>

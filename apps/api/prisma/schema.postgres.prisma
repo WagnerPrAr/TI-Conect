@@ -71,9 +71,11 @@ model Ticket {
   triage         TriageResponse?
   logs           TicketLog[]
   chatMessages   ChatMessage[]
-  createdAt      DateTime        @default(now())
-  updatedAt      DateTime        @updatedAt
-  closedAt       DateTime?
+  createdAt       DateTime        @default(now())
+  updatedAt       DateTime        @updatedAt
+  closedAt        DateTime?
+  firstResponseAt DateTime?
+  slaDueAt        DateTime?
 }
 
 model TriageResponse {
@@ -116,4 +118,16 @@ model ChatMessage {
   sender    User     @relation(fields: [senderId], references: [id])
   message   String
   createdAt DateTime @default(now())
+}
+
+model KnowledgeArticle {
+  id        Int      @id @default(autoincrement())
+  title     String
+  category  String
+  summary   String
+  steps     String
+  published Boolean  @default(true)
+  authorId  Int?
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
 }

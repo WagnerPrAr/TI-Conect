@@ -1,13 +1,25 @@
-import { useEffect, useMemo, useState } from 'react';
-import { BarChart3, ClipboardList, HardDrive, LogOut, Plus, RefreshCw, Search, User } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+  BarChart3,
+  Bell,
+  ClipboardList,
+  HardDrive,
+  LogOut,
+  Plus,
+  RefreshCw,
+  Search,
+  User,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { getUrgencyBarColor, UrgencyBadge } from '../components/UrgencyBadge';
+import { SlaBadge, type SlaState } from '../components/SlaBadge';
 import { NewTicketFlow } from '../components/NewTicketFlow';
 import { EquipmentsView } from '../components/EquipmentsView';
 import { TicketDetailDrawer } from '../components/TicketDetailDrawer';
 import { ManagementDashboard } from '../components/ManagementDashboard';
+import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
 
 type NavTab = 'tickets' | 'new' | 'equipments' | 'management' | 'profile';
 type QueueTab = 'all' | 'critical' | 'active' | 'waiting' | 'closed';
@@ -19,6 +31,7 @@ interface TicketItem {
   category: string;
   urgency: string;
   status: string;
+  sla?: SlaState;
   sector: { name: string };
   equipment: { assetCode: string } | null;
   requester: { name: string; shift: string };
@@ -51,30 +64,51 @@ export function HomePage() {
   const [urgencyFilter, setUrgencyFilter] = useState('');
   const [sectorFilter, setSectorFilter] = useState('');
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
+  const [chatRefreshTick, setChatRefreshTick] = useState(0);
+  const [showNotifications, setShowNotifications] = useState(false);
 
-  async function fetchTickets() {
-    if (!token) return;
-    setLoading(true);
-    try {
-      const res = await fetch('/api/tickets', {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
-        logout();
-        return;
+  const fetchTickets = useCallback(
+    async (silent = false) => {
+      if (!token) return;
+      if (!silent) setLoading(true);
+      try {
+        const res = await fetch('/api/tickets', {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          logout();
+          return;
+        }
+        const data = await res.json();
+        setTickets(Array.isArray(data) ? data : []);
+      } catch {
+        if (!silent) toast.error('Erro ao carregar chamados da API.');
+      } finally {
+        if (!silent) setLoading(false);
       }
-      const data = await res.json();
-      setTickets(Array.isArray(data) ? data : []);
-    } catch {
-      toast.error('Erro ao carregar chamados da API.');
-    } finally {
-      setLoading(false);
-    }
-  }
+    },
+    [token, logout]
+  );
 
   useEffect(() => {
     fetchTickets();
-  }, [token]);
+  }, [fetchTickets]);
+
+  const { connected, notifications, unreadCount, markAllRead, clearNotifications } =
+    useRealtimeEvents({
+      onTicketEvent: () => {
+        fetchTickets(true);
+        setChatRefreshTick((v) => v + 1);
+      },
+      onChatEvent: (ticketId) => {
+        if (selectedTicketId === ticketId) {
+          setChatRefreshTick((v) => v + 1);
+        }
+      },
+      onAlertEvent: () => {
+        fetchTickets(true);
+      },
+    });
 
   const sectorOptions = useMemo(
     () => Array.from(new Set(tickets.map((t) => t.sector.name))).sort(),
@@ -180,22 +214,114 @@ export function HomePage() {
             })}
           </nav>
 
-          <button
-            type="button"
-            onClick={() => {
-              logout();
-              toast.info('Sessão encerrada.');
-            }}
-            className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-transform active:scale-95"
-            style={{
-              backgroundColor: 'var(--surface)',
-              borderColor: 'var(--border)',
-              color: 'var(--text)',
-            }}
-          >
-            <LogOut className="h-3.5 w-3.5" />
-            <span>Sair</span>
-          </button>
+          <div className="relative flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => {
+                const next = !showNotifications;
+                setShowNotifications(next);
+                if (next) markAllRead();
+              }}
+              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-transform active:scale-95"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text)',
+              }}
+              aria-label="Notificações em tempo real"
+              title={connected ? 'Conectado em tempo real (SSE)' : 'Reconectando...'}
+            >
+              <Bell className="h-4 w-4" />
+              <span
+                className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2"
+                style={{
+                  backgroundColor: connected ? '#16A34A' : '#94A3B8',
+                  borderColor: 'var(--surface)',
+                }}
+              />
+              {unreadCount > 0 && (
+                <span
+                  className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
+                  style={{ backgroundColor: 'var(--urg-critical)' }}
+                >
+                  {unreadCount}
+                </span>
+              )}
+            </button>
+
+            {showNotifications && (
+              <div
+                className="absolute top-10 right-0 z-30 w-72 rounded-2xl border p-3 shadow-lg"
+                style={{
+                  backgroundColor: 'var(--surface)',
+                  borderColor: 'var(--border)',
+                  color: 'var(--text)',
+                }}
+              >
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-bold">
+                    Notificações {connected ? '· Ao vivo' : ''}
+                  </span>
+                  {notifications.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={clearNotifications}
+                      className="text-[11px] font-semibold"
+                      style={{ color: 'var(--primary)' }}
+                    >
+                      Limpar
+                    </button>
+                  )}
+                </div>
+
+                {notifications.length === 0 ? (
+                  <p className="py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                    Nenhum evento recente.
+                  </p>
+                ) : (
+                  <div className="max-h-64 space-y-2 overflow-y-auto">
+                    {notifications.map((n) => (
+                      <div
+                        key={n.id}
+                        className="rounded-xl border p-2.5 text-xs"
+                        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                      >
+                        <div className="flex items-center justify-between gap-2 font-semibold">
+                          <span className="truncate">{n.title}</span>
+                          <span
+                            className="shrink-0 text-[10px]"
+                            style={{ color: 'var(--text-muted)' }}
+                          >
+                            {n.createdAt}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 break-words" style={{ color: 'var(--text-muted)' }}>
+                          {n.detail}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => {
+                logout();
+                toast.info('Sessão encerrada.');
+              }}
+              className="inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-medium transition-transform active:scale-95"
+              style={{
+                backgroundColor: 'var(--surface)',
+                borderColor: 'var(--border)',
+                color: 'var(--text)',
+              }}
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>Sair</span>
+            </button>
+          </div>
         </div>
       </header>
 
@@ -305,7 +431,7 @@ export function HomePage() {
                 </div>
                 <button
                   type="button"
-                  onClick={fetchTickets}
+                  onClick={() => fetchTickets()}
                   className="inline-flex shrink-0 items-center gap-1 px-2 text-xs font-medium"
                   style={{ color: 'var(--primary)' }}
                 >
@@ -370,7 +496,7 @@ export function HomePage() {
                             </p>
                           </div>
 
-                          <div className="flex shrink-0 items-center justify-between gap-2 sm:flex-col sm:items-end">
+                          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 sm:flex-col sm:items-end">
                             <UrgencyBadge level={t.urgency} />
                             <span
                               className="rounded-md border px-2 py-0.5 text-xs font-medium"
@@ -382,6 +508,7 @@ export function HomePage() {
                             >
                               {STATUS_LABELS[t.status] ?? t.status}
                             </span>
+                            <SlaBadge sla={t.sla} />
                           </div>
                         </div>
                       </article>
@@ -458,8 +585,9 @@ export function HomePage() {
       {selectedTicketId !== null && (
         <TicketDetailDrawer
           ticketId={selectedTicketId}
+          realtimeTick={chatRefreshTick}
           onClose={() => setSelectedTicketId(null)}
-          onUpdated={fetchTickets}
+          onUpdated={() => fetchTickets(true)}
         />
       )}
 

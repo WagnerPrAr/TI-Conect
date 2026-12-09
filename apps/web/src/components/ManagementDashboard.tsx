@@ -3,8 +3,9 @@ import { AlertTriangle, CheckCircle2, Download, SlidersHorizontal } from 'lucide
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
 import { AdminUsersPanel } from './AdminUsersPanel';
+import { KnowledgeBaseView } from './KnowledgeBaseView';
 
-type ReportTab = 'overview' | 'equipments' | 'team' | 'reports' | 'admin';
+type ReportTab = 'overview' | 'equipments' | 'team' | 'reports' | 'knowledge' | 'admin';
 
 interface SummaryData {
   periodDays: number;
@@ -13,6 +14,13 @@ interface SummaryData {
   avgResolutionMinutes: number;
   avgResolutionFormatted: string;
   triageStats: { resolvedAtTriage: number; totalTriages: number; retentionRate: number };
+  slaStats: {
+    met: number;
+    breached: number;
+    atRisk: number;
+    onTrack: number;
+    complianceRate: number;
+  };
   bySector: Array<{ name: string; count: number }>;
   byUrgency: Array<{ level: string; label: string; count: number }>;
   byEquipment: Array<{ assetCode: string; model: string; sector: string; count: number }>;
@@ -235,6 +243,7 @@ export function ManagementDashboard() {
             ['equipments', `Equipamentos & Preventiva (${openAlerts.length})`],
             ['team', 'Equipe & Turnos'],
             ['reports', '8 Relatórios'],
+            ['knowledge', 'Base de Conhecimento'],
             ...(user?.role === 'ADMIN' ? [['admin', 'Usuários & Setores'] as const] : []),
           ] as const
         ).map(([id, label]) => {
@@ -258,6 +267,8 @@ export function ManagementDashboard() {
 
       {tab === 'admin' && user?.role === 'ADMIN' ? (
         <AdminUsersPanel />
+      ) : tab === 'knowledge' ? (
+        <KnowledgeBaseView />
       ) : loading || !data ? (
         <p className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
           Consolidando indicadores...
@@ -293,7 +304,7 @@ export function ManagementDashboard() {
               )}
 
               {prefs.kpis && (
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
                   <div
                     className="rounded-2xl border p-4"
                     style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
@@ -305,6 +316,20 @@ export function ManagementDashboard() {
                     <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
                       {data.statusBreakdown.pending} pendentes · {data.statusBreakdown.closed}{' '}
                       finalizados
+                    </span>
+                  </div>
+
+                  <div
+                    className="rounded-2xl border p-4"
+                    style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                  >
+                    <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Conformidade de SLA
+                    </span>
+                    <div className="mt-1 text-2xl font-bold">{data.slaStats.complianceRate}%</div>
+                    <span className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                      {data.slaStats.met} cumprido · {data.slaStats.breached} vencido ·{' '}
+                      {data.slaStats.atRisk} em risco
                     </span>
                   </div>
 

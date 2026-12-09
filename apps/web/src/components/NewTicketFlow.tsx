@@ -1,7 +1,17 @@
-import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
-import { ArrowLeft, Camera, CheckCircle2, Sparkles } from 'lucide-react';
+import { useEffect, useMemo, useState, type ChangeEvent, type FormEvent } from 'react';
+import {
+  ArrowLeft,
+  BookOpen,
+  Camera,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  Search,
+  Sparkles,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
+import type { KnowledgeArticle } from './KnowledgeBaseView';
 
 interface SectorOption {
   id: number;
@@ -82,6 +92,9 @@ export function NewTicketFlow({ onSuccess, onCancel }: NewTicketFlowProps) {
 
   const [sectors, setSectors] = useState<SectorOption[]>([]);
   const [equipments, setEquipments] = useState<EquipmentOption[]>([]);
+  const [articles, setArticles] = useState<KnowledgeArticle[]>([]);
+  const [faqSearch, setFaqSearch] = useState('');
+  const [openFaqId, setOpenFaqId] = useState<number | null>(null);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -100,8 +113,11 @@ export function NewTicketFlow({ onSuccess, onCancel }: NewTicketFlowProps) {
       fetch('/api/equipments', { headers: { Authorization: `Bearer ${token}` } }).then((r) =>
         r.json()
       ),
+      fetch('/api/knowledge', { headers: { Authorization: `Bearer ${token}` } }).then((r) =>
+        r.json()
+      ),
     ])
-      .then(([secData, eqData]) => {
+      .then(([secData, eqData, faqData]) => {
         if (Array.isArray(secData)) {
           setSectors(secData);
           const own = secData.find((s: SectorOption) => s.name === user?.sector);
@@ -109,9 +125,20 @@ export function NewTicketFlow({ onSuccess, onCancel }: NewTicketFlowProps) {
           else if (secData[0]) setSectorId(String(secData[0].id));
         }
         if (Array.isArray(eqData)) setEquipments(eqData);
+        if (Array.isArray(faqData)) setArticles(faqData);
       })
       .catch(() => toast.error('Não foi possível carregar setores e equipamentos.'));
   }, [token, user?.sector]);
+
+  const suggestedFaqs = useMemo(() => {
+    const q = faqSearch.trim().toLowerCase();
+    const list = q
+      ? articles.filter((a) =>
+          `${a.title} ${a.summary} ${a.steps} ${a.category}`.toLowerCase().includes(q)
+        )
+      : articles;
+    return list.slice(0, 4);
+  }, [articles, faqSearch]);
 
   const allAnswered = TRIAGE_QUESTIONS.every((q) => typeof answers[q.id] === 'boolean');
 
@@ -233,6 +260,87 @@ export function NewTicketFlow({ onSuccess, onCancel }: NewTicketFlowProps) {
               Responda rapidinho antes de acionar a TI. Isso agiliza o diagnóstico e evita espera desnecessária.
             </span>
           </div>
+
+          {articles.length > 0 && (
+            <div
+              className="space-y-2.5 rounded-2xl border p-4"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div className="flex items-center gap-2">
+                <BookOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--primary)' }} />
+                <h2 className="text-sm font-bold">Antes de abrir, veja soluções rápidas (FAQ)</h2>
+              </div>
+
+              <div className="relative">
+                <Search
+                  className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2"
+                  style={{ color: 'var(--text-muted)' }}
+                />
+                <input
+                  type="search"
+                  placeholder="Ex: impressora, lento, rede, monitor..."
+                  value={faqSearch}
+                  onChange={(e) => setFaqSearch(e.target.value)}
+                  className="w-full rounded-xl border py-2 pr-3 pl-9 text-sm outline-none"
+                  style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                />
+              </div>
+
+              {suggestedFaqs.length === 0 ? (
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Nenhuma solução encontrada para essa busca. Continue respondendo abaixo.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {suggestedFaqs.map((faq) => {
+                    const isOpen = openFaqId === faq.id;
+                    return (
+                      <div
+                        key={faq.id}
+                        className="rounded-xl border p-3"
+                        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setOpenFaqId(isOpen ? null : faq.id)}
+                          className="flex w-full items-start justify-between gap-2 text-left"
+                        >
+                          <div className="min-w-0 flex-1">
+                            <span
+                              className="text-[11px] font-semibold"
+                              style={{ color: 'var(--primary)' }}
+                            >
+                              {faq.category}
+                            </span>
+                            <div className="break-words text-xs font-semibold">{faq.title}</div>
+                            <div
+                              className="break-words text-[11px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {faq.summary}
+                            </div>
+                          </div>
+                          {isOpen ? (
+                            <ChevronUp className="mt-0.5 h-4 w-4 shrink-0" />
+                          ) : (
+                            <ChevronDown className="mt-0.5 h-4 w-4 shrink-0" />
+                          )}
+                        </button>
+                        {isOpen && (
+                          <div
+                            className="mt-2 border-t pt-2 text-xs whitespace-pre-line break-words"
+                            style={{ borderColor: 'var(--border)' }}
+                          >
+                            {faq.steps}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
 
           {TRIAGE_QUESTIONS.map((q, idx) => {
             const val = answers[q.id];
