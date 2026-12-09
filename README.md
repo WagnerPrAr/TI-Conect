@@ -54,6 +54,16 @@ docker compose up --build -d
 - Supervisor: `supervisor@ticonect.local`
 - Gestor / Admin: `gestor@ticonect.local`
 
+## Demonstração Interativa (GitHub Pages)
+
+O projeto possui um modo de demonstração estática (`VITE_DEMO_MODE=true`) para visualização direta no GitHub Pages sem servidor externo, simulando autenticação, chamados, triagem, chat, alertas e relatórios em `localStorage`:
+
+- **URL do GitHub Pages:** `https://wagnerprar.github.io/TI-Conect/`
+- **Build estático para GitHub Pages:**
+```bash
+npm run build:pages --workspace=apps/web
+```
+
 ## Estrutura do Projeto
 ```text
 TI-Conect/

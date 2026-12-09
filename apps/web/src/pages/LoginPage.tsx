@@ -4,6 +4,9 @@ import { ShieldCheck, Wrench, User, BarChart3, Building2 } from 'lucide-react';
 import { useAuthStore } from '../stores/authStore';
 import { ThemeSwitcher } from '../components/ThemeSwitcher';
 import { LgpdModal } from '../components/LgpdModal';
+import { resetDemoDb } from '../lib/demoApi';
+
+const isDemoMode = import.meta.env.VITE_DEMO_MODE === 'true';
 
 const DEMO_PROFILES = [
   { label: 'Colaborador', email: 'carlos@ticonect.local', Icon: User },
@@ -70,6 +73,18 @@ export function LoginPage() {
           <p className="mt-1 text-sm" style={{ color: 'var(--text-muted)' }}>
             Plataforma SaaS de gestão de chamados de suporte técnico
           </p>
+          {isDemoMode && (
+            <span
+              className="mt-2 inline-flex items-center rounded-full px-3 py-1 text-xs font-medium"
+              style={{
+                backgroundColor: 'var(--primary-soft, rgba(99, 102, 241, 0.14))',
+                color: 'var(--primary)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              Modo Demonstração Interativa · GitHub Pages
+            </span>
+          )}
         </div>
 
         <section
@@ -292,14 +307,29 @@ export function LoginPage() {
             Tema visual
           </span>
           <ThemeSwitcher />
-          <button
-            type="button"
-            onClick={() => setShowLgpd(true)}
-            className="mt-1 text-xs underline"
-            style={{ color: 'var(--text-muted)' }}
-          >
-            Termos de Uso &amp; Privacidade (LGPD)
-          </button>
+          <div className="mt-1 flex flex-wrap items-center justify-center gap-3">
+            <button
+              type="button"
+              onClick={() => setShowLgpd(true)}
+              className="text-xs underline"
+              style={{ color: 'var(--text-muted)' }}
+            >
+              Termos de Uso &amp; Privacidade (LGPD)
+            </button>
+            {isDemoMode && (
+              <button
+                type="button"
+                onClick={() => {
+                  resetDemoDb();
+                  window.location.reload();
+                }}
+                className="text-xs underline"
+                style={{ color: 'var(--primary)' }}
+              >
+                Restaurar dados da demo
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

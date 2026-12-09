@@ -52,6 +52,106 @@ export function useRealtimeEvents(handlers: RealtimeHandlers = {}) {
       return;
     }
 
+    const handleTicketCreated = (ev: {
+      protocol: string;
+      title: string;
+      urgency: string;
+      requesterId: number;
+    }) => {
+      const isCritical = ev.urgency === 'CRITICAL';
+      pushNotification({
+        title: `Novo chamado #${ev.protocol}`,
+        detail: ev.title,
+        kind: isCritical ? 'critical' : 'info',
+      });
+      if (isCritical && ev.requesterId !== userRef.current?.id) {
+        toast.error(`Chamado CRÍTICO #${ev.protocol}: ${ev.title}`);
+      }
+      handlersRef.current.onTicketEvent?.();
+    };
+
+    const handleTicketUpdated = (ev: { protocol: string; status: string }) => {
+      pushNotification({
+        title: `Chamado #${ev.protocol} atualizado`,
+        detail: `Novo status: ${ev.status}`,
+        kind: 'info',
+      });
+      handlersRef.current.onTicketEvent?.();
+    };
+
+    const handleChatMessage = (ev: {
+      ticketId: number;
+      protocol: string;
+      senderId: number;
+      senderName: string;
+      message: string;
+    }) => {
+      if (ev.senderId !== userRef.current?.id) {
+        pushNotification({
+          title: `Chat Emergencial #${ev.protocol}`,
+          detail: `${ev.senderName}: ${ev.message}`,
+          kind: 'warning',
+        });
+        toast.warning(`Chat #${ev.protocol} (${ev.senderName}): ${ev.message}`);
+      }
+      handlersRef.current.onChatEvent?.(ev.ticketId);
+    };
+
+    const handleAlertCreated = (ev: { assetCode: string; incidentCount: number }) => {
+      pushNotification({
+        title: `Alerta Preventivo: ${ev.assetCode}`,
+        detail: `${ev.incidentCount} chamados em 30 dias`,
+        kind: 'warning',
+      });
+      toast.warning(
+        `Alerta Preventivo: ${ev.assetCode} atingiu ${ev.incidentCount} chamados em 30d`
+      );
+      handlersRef.current.onAlertEvent?.();
+    };
+
+    if (import.meta.env.VITE_DEMO_MODE === 'true') {
+      setConnected(true);
+      const onDemoEvent = (e: Event) => {
+        const detail = (e as CustomEvent<Record<string, unknown>>).detail;
+        if (!detail || typeof detail.type !== 'string') return;
+        switch (detail.type) {
+          case 'ticket:created':
+            handleTicketCreated(
+              detail as {
+                protocol: string;
+                title: string;
+                urgency: string;
+                requesterId: number;
+              }
+            );
+            break;
+          case 'ticket:updated':
+            handleTicketUpdated(detail as { protocol: string; status: string });
+            break;
+          case 'chat:message':
+            handleChatMessage(
+              detail as {
+                ticketId: number;
+                protocol: string;
+                senderId: number;
+                senderName: string;
+                message: string;
+              }
+            );
+            break;
+          case 'alert:created':
+            handleAlertCreated(detail as { assetCode: string; incidentCount: number });
+            break;
+        }
+      };
+
+      window.addEventListener('ti-conect:demo-event', onDemoEvent);
+      return () => {
+        setConnected(false);
+        window.removeEventListener('ti-conect:demo-event', onDemoEvent);
+      };
+    }
+
     const source = new EventSource(`/api/events?token=${encodeURIComponent(token)}`);
 
     source.addEventListener('connected', () => {
@@ -66,16 +166,7 @@ export function useRealtimeEvents(handlers: RealtimeHandlers = {}) {
           urgency: string;
           requesterId: number;
         };
-        const isCritical = ev.urgency === 'CRITICAL';
-        pushNotification({
-          title: `Novo chamado #${ev.protocol}`,
-          detail: ev.title,
-          kind: isCritical ? 'critical' : 'info',
-        });
-        if (isCritical && ev.requesterId !== userRef.current?.id) {
-          toast.error(`Chamado CRÍTICO #${ev.protocol}: ${ev.title}`);
-        }
-        handlersRef.current.onTicketEvent?.();
+        handleTicketCreated(ev);
       } catch {
         // Ignore malformed event
       }
@@ -87,12 +178,7 @@ export function useRealtimeEvents(handlers: RealtimeHandlers = {}) {
           protocol: string;
           status: string;
         };
-        pushNotification({
-          title: `Chamado #${ev.protocol} atualizado`,
-          detail: `Novo status: ${ev.status}`,
-          kind: 'info',
-        });
-        handlersRef.current.onTicketEvent?.();
+        handleTicketUpdated(ev);
       } catch {
         // Ignore malformed event
       }
@@ -107,15 +193,7 @@ export function useRealtimeEvents(handlers: RealtimeHandlers = {}) {
           senderName: string;
           message: string;
         };
-        if (ev.senderId !== userRef.current?.id) {
-          pushNotification({
-            title: `Chat Emergencial #${ev.protocol}`,
-            detail: `${ev.senderName}: ${ev.message}`,
-            kind: 'warning',
-          });
-          toast.warning(`Chat #${ev.protocol} (${ev.senderName}): ${ev.message}`);
-        }
-        handlersRef.current.onChatEvent?.(ev.ticketId);
+        handleChatMessage(ev);
       } catch {
         // Ignore malformed event
       }
@@ -127,15 +205,7 @@ export function useRealtimeEvents(handlers: RealtimeHandlers = {}) {
           assetCode: string;
           incidentCount: number;
         };
-        pushNotification({
-          title: `Alerta Preventivo: ${ev.assetCode}`,
-          detail: `${ev.incidentCount} chamados em 30 dias`,
-          kind: 'warning',
-        });
-        toast.warning(
-          `Alerta Preventivo: ${ev.assetCode} atingiu ${ev.incidentCount} chamados em 30d`
-        );
-        handlersRef.current.onAlertEvent?.();
+        handleAlertCreated(ev);
       } catch {
         // Ignore malformed event
       }

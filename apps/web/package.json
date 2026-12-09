@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "vite --host",
     "build": "tsc -b && vite build",
+    "build:pages": "VITE_BASE_PATH=/TI-Conect/ VITE_DEMO_MODE=true tsc -b && VITE_BASE_PATH=/TI-Conect/ VITE_DEMO_MODE=true vite build",
     "preview": "vite preview"
   },
   "dependencies": {
