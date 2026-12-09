@@ -1,8 +1,9 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { requireRoles } from '../middleware/auth.js';
+import { requireRoles, type AuthUserPayload } from '../middleware/auth.js';
 import { computeSlaState } from '../lib/sla.js';
+import { recordAuditLog } from '../lib/audit.js';
 
 const updateAlertSchema = z.object({
   status: z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED']),
@@ -29,13 +30,14 @@ export async function reportRoutes(app: FastifyInstance) {
     '/reports/summary',
     { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
     async (request) => {
+      const user = request.user as AuthUserPayload;
       const query = request.query as { days?: string };
       const days = Math.min(Math.max(Number(query.days) || 30, 1), 365);
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
       const [tickets, triages, alerts] = await Promise.all([
         prisma.ticket.findMany({
-          where: { createdAt: { gte: since } },
+          where: { organizationId: user.organizationId, createdAt: { gte: since } },
           include: {
             sector: true,
             equipment: true,
@@ -43,9 +45,10 @@ export async function reportRoutes(app: FastifyInstance) {
           },
         }),
         prisma.triageResponse.findMany({
-          where: { createdAt: { gte: since } },
+          where: { organizationId: user.organizationId, createdAt: { gte: since } },
         }),
         prisma.preventiveAlert.findMany({
+          where: { organizationId: user.organizationId },
           include: {
             equipment: { include: { sector: true } },
           },
@@ -54,17 +57,13 @@ export async function reportRoutes(app: FastifyInstance) {
         }),
       ]);
 
-      // 1 & 8. Total, finalizadas, pendentes, canceladas
       let closed = 0;
       let pending = 0;
       let canceled = 0;
       const resolutionMinutesList: number[] = [];
 
-      // 2. Por setor
       const sectorMap = new Map<string, number>();
-      // 3 & 6. Por equipamento
       const eqMap = new Map<string, { assetCode: string; model: string; sector: string; count: number }>();
-      // 4. Por urgência
       const urgencyMap: Record<string, number> = {
         CRITICAL: 0,
         HIGH: 0,
@@ -72,9 +71,7 @@ export async function reportRoutes(app: FastifyInstance) {
         LOW: 0,
         NONE: 0,
       };
-      // 5. Por técnico
       const techMap = new Map<string, { name: string; total: number; closed: number }>();
-      // SLA counters
       let slaMet = 0;
       let slaBreached = 0;
       let slaAtRisk = 0;
@@ -174,12 +171,20 @@ export async function reportRoutes(app: FastifyInstance) {
     '/alerts/:id',
     { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
+      const user = request.user as AuthUserPayload;
       const id = Number((request.params as { id: string }).id);
       if (!Number.isInteger(id)) return reply.status(400).send({ error: 'ID inválido.' });
 
       const parsed = updateAlertSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: 'Status de alerta inválido.' });
+      }
+
+      const existing = await prisma.preventiveAlert.findFirst({
+        where: { id, organizationId: user.organizationId },
+      });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Alerta não encontrado.' });
       }
 
       const updated = await prisma.preventiveAlert.update({
@@ -196,12 +201,13 @@ export async function reportRoutes(app: FastifyInstance) {
     '/reports/export.csv',
     { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
+      const user = request.user as AuthUserPayload;
       const query = request.query as { days?: string };
       const days = Math.min(Math.max(Number(query.days) || 30, 1), 365);
       const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000);
 
       const tickets = await prisma.ticket.findMany({
-        where: { createdAt: { gte: since } },
+        where: { organizationId: user.organizationId, createdAt: { gte: since } },
         include: {
           sector: true,
           equipment: true,
@@ -209,6 +215,15 @@ export async function reportRoutes(app: FastifyInstance) {
           technician: { select: { name: true } },
         },
         orderBy: { createdAt: 'desc' },
+      });
+
+      await recordAuditLog({
+        organizationId: user.organizationId,
+        actorId: user.sub,
+        actorEmail: user.email,
+        action: 'REPORT_EXPORTED',
+        targetType: 'Report',
+        details: `Exportação CSV (${days}d, ${tickets.length} chamados).`,
       });
 
       const header = [

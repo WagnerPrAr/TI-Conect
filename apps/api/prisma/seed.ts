@@ -4,14 +4,27 @@ import bcrypt from 'bcryptjs';
 const prisma = new PrismaClient();
 
 async function main() {
+  const org = await prisma.organization.upsert({
+    where: { slug: 'senai-demo' },
+    update: {},
+    create: {
+      name: 'SENAI Tech Demo',
+      slug: 'senai-demo',
+      plan: 'PRO',
+      defaultTheme: 'indigo',
+      preventiveThreshold: 5,
+      onboardingDone: true,
+    },
+  });
+
   const sectorNames = ['Produção', 'Logística', 'Administrativo', 'Laboratório', 'TI'];
   const sectors: Record<string, number> = {};
 
   for (const name of sectorNames) {
     const sector = await prisma.sector.upsert({
-      where: { name },
+      where: { organizationId_name: { organizationId: org.id, name } },
       update: {},
-      create: { name },
+      create: { name, organizationId: org.id },
     });
     sectors[name] = sector.id;
   }
@@ -25,6 +38,7 @@ async function main() {
       role: 'USER',
       shift: '1º Turno',
       sectorId: sectors['Produção'],
+      organizationId: org.id,
     },
     {
       name: 'Rafael Duarte',
@@ -32,6 +46,7 @@ async function main() {
       role: 'TECH',
       shift: 'Comercial',
       sectorId: sectors['TI'],
+      organizationId: org.id,
     },
     {
       name: 'Ana Paula',
@@ -39,6 +54,7 @@ async function main() {
       role: 'SUPERVISOR',
       shift: '1º Turno',
       sectorId: sectors['Logística'],
+      organizationId: org.id,
     },
     {
       name: 'Wagner Araújo',
@@ -46,6 +62,7 @@ async function main() {
       role: 'ADMIN',
       shift: 'Comercial',
       sectorId: sectors['TI'],
+      organizationId: org.id,
     },
   ];
 
@@ -53,24 +70,54 @@ async function main() {
   for (const u of usersData) {
     const user = await prisma.user.upsert({
       where: { email: u.email },
-      update: {},
+      update: { organizationId: org.id },
       create: { ...u, passwordHash },
     });
     users[u.role] = user.id;
   }
 
   const equipmentsData = [
-    { assetCode: 'SRV-001', type: 'Servidor', model: 'Dell PowerEdge T150', sectorId: sectors['TI'] },
-    { assetCode: 'IMP-002', type: 'Impressora', model: 'Zebra ZT230 Etiquetas', sectorId: sectors['Logística'] },
-    { assetCode: 'CPU-014', type: 'Desktop', model: 'Lenovo ThinkCentre M70q', sectorId: sectors['Produção'] },
-    { assetCode: 'MON-008', type: 'Monitor', model: 'Dell P2422H 24"', sectorId: sectors['Laboratório'] },
-    { assetCode: 'ROT-004', type: 'Roteador', model: 'Ubiquiti UniFi U6', sectorId: sectors['Administrativo'] },
+    {
+      assetCode: 'SRV-001',
+      type: 'Servidor',
+      model: 'Dell PowerEdge T150',
+      sectorId: sectors['TI'],
+      organizationId: org.id,
+    },
+    {
+      assetCode: 'IMP-002',
+      type: 'Impressora',
+      model: 'Zebra ZT230 Etiquetas',
+      sectorId: sectors['Logística'],
+      organizationId: org.id,
+    },
+    {
+      assetCode: 'CPU-014',
+      type: 'Desktop',
+      model: 'Lenovo ThinkCentre M70q',
+      sectorId: sectors['Produção'],
+      organizationId: org.id,
+    },
+    {
+      assetCode: 'MON-008',
+      type: 'Monitor',
+      model: 'Dell P2422H 24"',
+      sectorId: sectors['Laboratório'],
+      organizationId: org.id,
+    },
+    {
+      assetCode: 'ROT-004',
+      type: 'Roteador',
+      model: 'Ubiquiti UniFi U6',
+      sectorId: sectors['Administrativo'],
+      organizationId: org.id,
+    },
   ];
 
   const equipments: Record<string, number> = {};
   for (const eq of equipmentsData) {
     const record = await prisma.equipment.upsert({
-      where: { assetCode: eq.assetCode },
+      where: { organizationId_assetCode: { organizationId: org.id, assetCode: eq.assetCode } },
       update: {},
       create: eq,
     });
@@ -95,6 +142,7 @@ async function main() {
       shift: '1º Turno',
       urgency: 'CRITICAL',
       status: 'IN_PROGRESS',
+      organizationId: org.id,
       requesterId: users['USER'],
       technicianId: users['TECH'],
       equipmentId: equipments['SRV-001'],
@@ -110,6 +158,7 @@ async function main() {
       shift: '1º Turno',
       urgency: 'HIGH',
       status: 'WAITING_RESOURCE',
+      organizationId: org.id,
       requesterId: users['SUPERVISOR'],
       technicianId: users['TECH'],
       equipmentId: equipments['IMP-002'],
@@ -125,6 +174,7 @@ async function main() {
       shift: '1º Turno',
       urgency: 'MEDIUM',
       status: 'OPEN',
+      organizationId: org.id,
       requesterId: users['USER'],
       equipmentId: equipments['CPU-014'],
       sectorId: sectors['Produção'],
@@ -138,6 +188,7 @@ async function main() {
       shift: '1º Turno',
       urgency: 'LOW',
       status: 'CLOSED',
+      organizationId: org.id,
       requesterId: users['USER'],
       technicianId: users['TECH'],
       equipmentId: equipments['CPU-014'],
@@ -150,7 +201,7 @@ async function main() {
 
   for (const t of ticketsData) {
     await prisma.ticket.upsert({
-      where: { protocol: t.protocol },
+      where: { organizationId_protocol: { organizationId: org.id, protocol: t.protocol } },
       update: { slaDueAt: t.slaDueAt },
       create: t,
     });
@@ -189,16 +240,16 @@ async function main() {
 
   for (const art of articlesData) {
     const exists = await prisma.knowledgeArticle.findFirst({
-      where: { title: art.title },
+      where: { organizationId: org.id, title: art.title },
     });
     if (!exists) {
       await prisma.knowledgeArticle.create({
-        data: { ...art, authorId: users['TECH'] },
+        data: { ...art, authorId: users['TECH'], organizationId: org.id },
       });
     }
   }
 
-  console.log('Seed concluído! Usuários demo (senha: 123456):');
+  console.log(`Seed concluído para "${org.name}"! Usuários demo (senha: 123456):`);
   console.log('- Colaborador: carlos@ticonect.local');
   console.log('- Técnico TI:  tecnico@ticonect.local');
   console.log('- Supervisor:  supervisor@ticonect.local');

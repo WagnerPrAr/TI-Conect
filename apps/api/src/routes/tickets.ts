@@ -54,8 +54,9 @@ const createChatSchema = z.object({
   message: z.string().trim().min(1, 'Digite uma mensagem.').max(1000),
 });
 
-async function generateProtocol(): Promise<string> {
+async function generateProtocol(organizationId: number): Promise<string> {
   const existing = await prisma.ticket.findMany({
+    where: { organizationId },
     select: { protocol: true },
   });
   let maxNumber = 482;
@@ -91,7 +92,9 @@ async function getTicketForUser(id: number, user: AuthUserPayload) {
     },
   });
 
-  if (!ticket) return { error: 404 as const, ticket: null };
+  if (!ticket || ticket.organizationId !== user.organizationId) {
+    return { error: 404 as const, ticket: null };
+  }
   if (user.role === 'USER' && ticket.requesterId !== user.sub) {
     return { error: 403 as const, ticket: null };
   }
@@ -110,10 +113,10 @@ export async function ticketRoutes(app: FastifyInstance) {
 
     const where =
       user.role === 'USER'
-        ? { requesterId: user.sub }
+        ? { organizationId: user.organizationId, requesterId: user.sub }
         : user.role === 'SUPERVISOR' && user.sectorId
-          ? { sectorId: user.sectorId }
-          : {};
+          ? { organizationId: user.organizationId, sectorId: user.sectorId }
+          : { organizationId: user.organizationId };
 
     const tickets = await prisma.ticket.findMany({
       where,
@@ -149,6 +152,7 @@ export async function ticketRoutes(app: FastifyInstance) {
   });
 
   app.post('/triage/resolved', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
     const parsed = resolvedTriageSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: 'Respostas da triagem inválidas.' });
@@ -156,6 +160,7 @@ export async function ticketRoutes(app: FastifyInstance) {
 
     const record = await prisma.triageResponse.create({
       data: {
+        organizationId: user.organizationId,
         answersJson: JSON.stringify(parsed.data.answers),
         resolvedAtTriage: true,
       },
@@ -183,7 +188,29 @@ export async function ticketRoutes(app: FastifyInstance) {
       triageAnswers,
     } = parsed.data;
 
-    const protocol = await generateProtocol();
+    const validSector = await prisma.sector.findFirst({
+      where: { id: sectorId, organizationId: user.organizationId },
+    });
+    if (!validSector) {
+      return reply.status(400).send({ error: 'Setor inválido para esta organização.' });
+    }
+
+    if (equipmentId) {
+      const validEquipment = await prisma.equipment.findFirst({
+        where: { id: equipmentId, organizationId: user.organizationId },
+      });
+      if (!validEquipment) {
+        return reply.status(400).send({ error: 'Equipamento inválido para esta organização.' });
+      }
+    }
+
+    const org = await prisma.organization.findUnique({
+      where: { id: user.organizationId },
+      select: { preventiveThreshold: true },
+    });
+    const preventiveThreshold = org?.preventiveThreshold ?? 5;
+
+    const protocol = await generateProtocol(user.organizationId);
     const now = new Date();
     const slaDueAt = computeSlaDueAt(urgency, now);
 
@@ -195,6 +222,7 @@ export async function ticketRoutes(app: FastifyInstance) {
         category,
         urgency,
         status: 'OPEN',
+        organizationId: user.organizationId,
         sectorId,
         shift,
         requesterId: user.sub,
@@ -204,6 +232,7 @@ export async function ticketRoutes(app: FastifyInstance) {
         triage: triageAnswers
           ? {
               create: {
+                organizationId: user.organizationId,
                 answersJson: JSON.stringify(triageAnswers),
                 resolvedAtTriage: false,
               },
@@ -227,6 +256,7 @@ export async function ticketRoutes(app: FastifyInstance) {
 
     emitRealtimeEvent({
       type: 'ticket:created',
+      organizationId: user.organizationId,
       ticketId: created.id,
       protocol: created.protocol,
       title: created.title,
@@ -240,18 +270,24 @@ export async function ticketRoutes(app: FastifyInstance) {
       const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
       const recentCount = await prisma.ticket.count({
         where: {
+          organizationId: user.organizationId,
           equipmentId: created.equipmentId,
           createdAt: { gte: thirtyDaysAgo },
         },
       });
 
-      if (recentCount >= 5) {
+      if (recentCount >= preventiveThreshold) {
         const existingOpenAlert = await prisma.preventiveAlert.findFirst({
-          where: { equipmentId: created.equipmentId, status: 'OPEN' },
+          where: {
+            organizationId: user.organizationId,
+            equipmentId: created.equipmentId,
+            status: 'OPEN',
+          },
         });
         if (!existingOpenAlert) {
           await prisma.preventiveAlert.create({
             data: {
+              organizationId: user.organizationId,
               equipmentId: created.equipmentId,
               incidentCount: recentCount,
               reason: `Equipamento atingiu ${recentCount} chamados nos últimos 30 dias.`,
@@ -261,6 +297,7 @@ export async function ticketRoutes(app: FastifyInstance) {
 
           emitRealtimeEvent({
             type: 'alert:created',
+            organizationId: user.organizationId,
             equipmentId: created.equipmentId,
             assetCode: created.equipment?.assetCode ?? '',
             incidentCount: recentCount,
@@ -289,7 +326,7 @@ export async function ticketRoutes(app: FastifyInstance) {
     }
 
     const existing = await prisma.ticket.findUnique({ where: { id } });
-    if (!existing) {
+    if (!existing || existing.organizationId !== user.organizationId) {
       return reply.status(404).send({ error: 'Chamado não encontrado.' });
     }
 
@@ -311,7 +348,8 @@ export async function ticketRoutes(app: FastifyInstance) {
       data: {
         status: parsed.data.status,
         technicianId: isTechOrAdmin ? user.sub : existing.technicianId,
-        firstResponseAt: isTechOrAdmin && !existing.firstResponseAt ? new Date() : existing.firstResponseAt,
+        firstResponseAt:
+          isTechOrAdmin && !existing.firstResponseAt ? new Date() : existing.firstResponseAt,
         closedAt: isClosing ? new Date() : null,
         logs: {
           create: {
@@ -329,6 +367,7 @@ export async function ticketRoutes(app: FastifyInstance) {
 
     emitRealtimeEvent({
       type: 'ticket:updated',
+      organizationId: user.organizationId,
       ticketId: existing.id,
       protocol: existing.protocol,
       status: parsed.data.status,
@@ -413,6 +452,7 @@ export async function ticketRoutes(app: FastifyInstance) {
 
     emitRealtimeEvent({
       type: 'chat:message',
+      organizationId: user.organizationId,
       ticketId: ticket.id,
       protocol: ticket.protocol,
       senderId: user.sub,

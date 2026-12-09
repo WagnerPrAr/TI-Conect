@@ -1,8 +1,10 @@
 import type { FastifyInstance } from 'fastify';
 import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { requireRoles, type AuthUserPayload } from '../middleware/auth.js';
+import { authenticate, requireRoles, type AuthUserPayload } from '../middleware/auth.js';
+import { recordAuditLog } from '../lib/audit.js';
 
 const createUserSchema = z.object({
   name: z.string().trim().min(2, 'Informe o nome completo.').max(100),
@@ -26,6 +28,13 @@ const createSectorSchema = z.object({
   name: z.string().trim().min(2, 'Informe o nome do setor.').max(60),
 });
 
+const updateOrgSchema = z.object({
+  name: z.string().trim().min(2, 'Informe o nome da empresa.').max(80).optional(),
+  defaultTheme: z.enum(['indigo', 'navy', 'graphite', 'teal']).optional(),
+  preventiveThreshold: z.coerce.number().int().min(2).max(50).optional(),
+  onboardingDone: z.boolean().optional(),
+});
+
 const USER_PUBLIC_SELECT = {
   id: true,
   name: true,
@@ -45,14 +54,17 @@ const USER_PUBLIC_SELECT = {
 } as const;
 
 export async function adminRoutes(app: FastifyInstance) {
-  app.get('/users', { preHandler: [requireRoles('ADMIN')] }, async () => {
+  app.get('/users', { preHandler: [requireRoles('ADMIN')] }, async (request) => {
+    const actor = request.user as AuthUserPayload;
     return prisma.user.findMany({
+      where: { organizationId: actor.organizationId },
       select: USER_PUBLIC_SELECT,
       orderBy: [{ active: 'desc' }, { name: 'asc' }],
     });
   });
 
   app.post('/users', { preHandler: [requireRoles('ADMIN')] }, async (request, reply) => {
+    const actor = request.user as AuthUserPayload;
     const parsed = createUserSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
@@ -66,9 +78,11 @@ export async function adminRoutes(app: FastifyInstance) {
     }
 
     if (sectorId) {
-      const sectorExists = await prisma.sector.findUnique({ where: { id: sectorId } });
+      const sectorExists = await prisma.sector.findFirst({
+        where: { id: sectorId, organizationId: actor.organizationId },
+      });
       if (!sectorExists) {
-        return reply.status(400).send({ error: 'Setor selecionado não existe.' });
+        return reply.status(400).send({ error: 'Setor selecionado não existe nesta organização.' });
       }
     }
 
@@ -82,14 +96,26 @@ export async function adminRoutes(app: FastifyInstance) {
         role,
         shift,
         sectorId: sectorId ?? null,
+        organizationId: actor.organizationId,
       },
       select: USER_PUBLIC_SELECT,
+    });
+
+    await recordAuditLog({
+      organizationId: actor.organizationId,
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      action: 'USER_CREATED',
+      targetType: 'User',
+      targetId: created.id,
+      details: `Usuário "${created.email}" (${created.role}) cadastrado.`,
     });
 
     return reply.status(201).send(created);
   });
 
   app.patch('/users/:id', { preHandler: [requireRoles('ADMIN')] }, async (request, reply) => {
+    const actor = request.user as AuthUserPayload;
     const id = Number((request.params as { id: string }).id);
     if (!Number.isInteger(id)) {
       return reply.status(400).send({ error: 'ID de usuário inválido.' });
@@ -100,12 +126,13 @@ export async function adminRoutes(app: FastifyInstance) {
       return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
     }
 
-    const existing = await prisma.user.findUnique({ where: { id } });
+    const existing = await prisma.user.findFirst({
+      where: { id, organizationId: actor.organizationId },
+    });
     if (!existing) {
       return reply.status(404).send({ error: 'Usuário não encontrado.' });
     }
 
-    const actor = request.user as AuthUserPayload;
     if (
       id === actor.sub &&
       (parsed.data.active === false ||
@@ -117,9 +144,11 @@ export async function adminRoutes(app: FastifyInstance) {
     }
 
     if (parsed.data.sectorId) {
-      const sectorExists = await prisma.sector.findUnique({ where: { id: parsed.data.sectorId } });
+      const sectorExists = await prisma.sector.findFirst({
+        where: { id: parsed.data.sectorId, organizationId: actor.organizationId },
+      });
       if (!sectorExists) {
-        return reply.status(400).send({ error: 'Setor selecionado não existe.' });
+        return reply.status(400).send({ error: 'Setor selecionado não existe nesta organização.' });
       }
     }
 
@@ -147,34 +176,113 @@ export async function adminRoutes(app: FastifyInstance) {
       select: USER_PUBLIC_SELECT,
     });
 
+    await recordAuditLog({
+      organizationId: actor.organizationId,
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      action: 'USER_UPDATED',
+      targetType: 'User',
+      targetId: updated.id,
+      details: `Alterado "${updated.email}" (role=${updated.role}, active=${updated.active}).`,
+    });
+
     return reply.send(updated);
   });
 
+  app.post(
+    '/users/:id/anonymize',
+    { preHandler: [requireRoles('ADMIN')] },
+    async (request, reply) => {
+      const actor = request.user as AuthUserPayload;
+      const id = Number((request.params as { id: string }).id);
+      if (!Number.isInteger(id)) {
+        return reply.status(400).send({ error: 'ID de usuário inválido.' });
+      }
+
+      if (id === actor.sub) {
+        return reply.status(400).send({
+          error: 'Você não pode anonimizar a sua própria conta.',
+        });
+      }
+
+      const existing = await prisma.user.findFirst({
+        where: { id, organizationId: actor.organizationId },
+      });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Usuário não encontrado.' });
+      }
+
+      const randomSecret = crypto.randomBytes(24).toString('hex');
+      const passwordHash = await bcrypt.hash(randomSecret, 10);
+
+      const anonymized = await prisma.user.update({
+        where: { id },
+        data: {
+          name: `Usuário Anonimizado #${id}`,
+          email: `anon-${id}-${Date.now()}@anonymized.local`,
+          passwordHash,
+          active: false,
+        },
+        select: USER_PUBLIC_SELECT,
+      });
+
+      await recordAuditLog({
+        organizationId: actor.organizationId,
+        actorId: actor.sub,
+        actorEmail: actor.email,
+        action: 'USER_ANONYMIZED',
+        targetType: 'User',
+        targetId: id,
+        details: `Conta #${id} anonimizada conforme LGPD.`,
+      });
+
+      return reply.send(anonymized);
+    }
+  );
+
   app.post('/sectors', { preHandler: [requireRoles('ADMIN')] }, async (request, reply) => {
+    const actor = request.user as AuthUserPayload;
     const parsed = createSectorSchema.safeParse(request.body);
     if (!parsed.success) {
       return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
     }
 
     const name = parsed.data.name;
-    const allSectors = await prisma.sector.findMany({ select: { name: true } });
+    const allSectors = await prisma.sector.findMany({
+      where: { organizationId: actor.organizationId },
+      select: { name: true },
+    });
     const duplicate = allSectors.some((s) => s.name.toLowerCase() === name.toLowerCase());
     if (duplicate) {
       return reply.status(409).send({ error: `O setor "${name}" já está cadastrado.` });
     }
 
-    const created = await prisma.sector.create({ data: { name } });
+    const created = await prisma.sector.create({
+      data: { name, organizationId: actor.organizationId },
+    });
+
+    await recordAuditLog({
+      organizationId: actor.organizationId,
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      action: 'SECTOR_CREATED',
+      targetType: 'Sector',
+      targetId: created.id,
+      details: `Setor "${created.name}" criado.`,
+    });
+
     return reply.status(201).send(created);
   });
 
   app.delete('/sectors/:id', { preHandler: [requireRoles('ADMIN')] }, async (request, reply) => {
+    const actor = request.user as AuthUserPayload;
     const id = Number((request.params as { id: string }).id);
     if (!Number.isInteger(id)) {
       return reply.status(400).send({ error: 'ID de setor inválido.' });
     }
 
-    const sector = await prisma.sector.findUnique({
-      where: { id },
+    const sector = await prisma.sector.findFirst({
+      where: { id, organizationId: actor.organizationId },
       include: {
         _count: {
           select: { users: true, equipments: true, tickets: true },
@@ -194,6 +302,80 @@ export async function adminRoutes(app: FastifyInstance) {
     }
 
     await prisma.sector.delete({ where: { id } });
+
+    await recordAuditLog({
+      organizationId: actor.organizationId,
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      action: 'SECTOR_DELETED',
+      targetType: 'Sector',
+      targetId: id,
+      details: `Setor "${sector.name}" removido.`,
+    });
+
     return reply.send({ deleted: true });
+  });
+
+  app.get('/organization', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
+    const org = await prisma.organization.findUnique({
+      where: { id: user.organizationId },
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        plan: true,
+        defaultTheme: true,
+        preventiveThreshold: true,
+        onboardingDone: true,
+        createdAt: true,
+      },
+    });
+    if (!org) return reply.status(404).send({ error: 'Organização não encontrada.' });
+    return reply.send(org);
+  });
+
+  app.patch('/organization', { preHandler: [requireRoles('ADMIN')] }, async (request, reply) => {
+    const actor = request.user as AuthUserPayload;
+    const parsed = updateOrgSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+    }
+
+    const updated = await prisma.organization.update({
+      where: { id: actor.organizationId },
+      data: parsed.data,
+      select: {
+        id: true,
+        name: true,
+        slug: true,
+        plan: true,
+        defaultTheme: true,
+        preventiveThreshold: true,
+        onboardingDone: true,
+        createdAt: true,
+      },
+    });
+
+    await recordAuditLog({
+      organizationId: actor.organizationId,
+      actorId: actor.sub,
+      actorEmail: actor.email,
+      action: 'ORG_UPDATED',
+      targetType: 'Organization',
+      targetId: updated.id,
+      details: `Configuração atualizada (tema=${updated.defaultTheme}, limitePreventiva=${updated.preventiveThreshold}, onboarding=${updated.onboardingDone}).`,
+    });
+
+    return reply.send(updated);
+  });
+
+  app.get('/audit-logs', { preHandler: [requireRoles('ADMIN')] }, async (request) => {
+    const actor = request.user as AuthUserPayload;
+    return prisma.auditLog.findMany({
+      where: { organizationId: actor.organizationId },
+      orderBy: { createdAt: 'desc' },
+      take: 50,
+    });
   });
 }

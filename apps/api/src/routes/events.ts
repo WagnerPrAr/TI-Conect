@@ -4,9 +4,13 @@ import { onRealtimeEvent, type RealtimeEvent } from '../lib/eventBus.js';
 import type { AuthUserPayload } from '../middleware/auth.js';
 
 function canReceiveEvent(
-  user: { id: number; role: string; sectorId: number | null },
+  user: { id: number; role: string; sectorId: number | null; organizationId: number },
   event: RealtimeEvent
 ): boolean {
+  if (event.organizationId !== user.organizationId) {
+    return false;
+  }
+
   if (user.role === 'ADMIN' || user.role === 'TECH') {
     return true;
   }
@@ -55,7 +59,7 @@ export async function eventRoutes(app: FastifyInstance) {
 
     const dbUser = await prisma.user.findUnique({
       where: { id: payload.sub },
-      select: { id: true, role: true, sectorId: true, active: true },
+      select: { id: true, role: true, sectorId: true, organizationId: true, active: true },
     });
 
     if (!dbUser || !dbUser.active) {

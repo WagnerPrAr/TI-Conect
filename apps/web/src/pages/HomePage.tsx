@@ -19,6 +19,8 @@ import { NewTicketFlow } from '../components/NewTicketFlow';
 import { EquipmentsView } from '../components/EquipmentsView';
 import { TicketDetailDrawer } from '../components/TicketDetailDrawer';
 import { ManagementDashboard } from '../components/ManagementDashboard';
+import { OnboardingWizard } from '../components/OnboardingWizard';
+import { LgpdModal } from '../components/LgpdModal';
 import { useRealtimeEvents } from '../hooks/useRealtimeEvents';
 
 type NavTab = 'tickets' | 'new' | 'equipments' | 'management' | 'profile';
@@ -66,6 +68,8 @@ export function HomePage() {
   const [selectedTicketId, setSelectedTicketId] = useState<number | null>(null);
   const [chatRefreshTick, setChatRefreshTick] = useState(0);
   const [showNotifications, setShowNotifications] = useState(false);
+  const [showLgpd, setShowLgpd] = useState(false);
+  const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
   const fetchTickets = useCallback(
     async (silent = false) => {
@@ -188,7 +192,9 @@ export function HomePage() {
             <div>
               <div className="text-sm font-bold leading-tight">TI Conect</div>
               <div className="text-xs" style={{ color: 'var(--topbar-muted)' }}>
-                {ROLE_LABELS[user.role]} · {user.sector}
+                {ROLE_LABELS[user.role]} ·{' '}
+                {user.organization?.name ? `${user.organization.name} · ` : ''}
+                {user.sector}
               </div>
             </div>
           </div>
@@ -565,6 +571,19 @@ export function HomePage() {
                     {user.sector} · {user.shift}
                   </strong>
                 </div>
+                {user.organization && (
+                  <div
+                    className="col-span-2 rounded-xl border p-3"
+                    style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                  >
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>
+                      Empresa / Plano
+                    </span>
+                    <strong className="text-sm">
+                      {user.organization.name} · Plano {user.organization.plan}
+                    </strong>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -578,6 +597,26 @@ export function HomePage() {
               </p>
               <ThemeSwitcher />
             </div>
+
+            <div
+              className="flex items-center justify-between gap-3 rounded-2xl border p-5"
+              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+            >
+              <div>
+                <h2 className="text-sm font-semibold">Privacidade e LGPD</h2>
+                <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                  Consulte termos de uso, auditoria e direitos de anonimização.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowLgpd(true)}
+                className="shrink-0 rounded-xl border px-3.5 py-2 text-xs font-semibold"
+                style={{ borderColor: 'var(--border)' }}
+              >
+                Ler Termos
+              </button>
+            </div>
           </section>
         )}
       </main>
@@ -590,6 +629,14 @@ export function HomePage() {
           onUpdated={() => fetchTickets(true)}
         />
       )}
+
+      {user.role === 'ADMIN' &&
+        user.organization?.onboardingDone === false &&
+        !onboardingDismissed && (
+          <OnboardingWizard onClose={() => setOnboardingDismissed(true)} />
+        )}
+
+      {showLgpd && <LgpdModal onClose={() => setShowLgpd(false)} />}
 
       {/* Mobile Bottom Navigation */}
       <nav

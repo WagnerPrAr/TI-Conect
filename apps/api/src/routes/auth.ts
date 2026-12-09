@@ -9,11 +9,57 @@ const loginSchema = z.object({
   password: z.string().min(4, 'Informe a senha.'),
 });
 
+const registerOrgSchema = z.object({
+  organizationName: z
+    .string()
+    .trim()
+    .min(2, 'Informe o nome da empresa ou instituição.')
+    .max(80),
+  adminName: z.string().trim().min(2, 'Informe o nome do administrador.').max(100),
+  email: z
+    .string()
+    .trim()
+    .email('Informe um e-mail válido.')
+    .transform((v) => v.toLowerCase()),
+  password: z.string().min(6, 'A senha deve ter no mínimo 6 caracteres.').max(100),
+  plan: z.enum(['STARTER', 'PRO', 'ENTERPRISE']).default('STARTER'),
+});
+
 const RATE_LIMIT_MAX_ATTEMPTS = 15;
 const RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
 
 export interface AuthRoutesOptions {
   enableRateLimit?: boolean;
+}
+
+function toSlug(name: string): string {
+  const base = name
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return base || 'empresa';
+}
+
+function serializeOrg(org: {
+  id: number;
+  name: string;
+  slug: string;
+  plan: string;
+  defaultTheme: string;
+  preventiveThreshold: number;
+  onboardingDone: boolean;
+}) {
+  return {
+    id: org.id,
+    name: org.name,
+    slug: org.slug,
+    plan: org.plan,
+    defaultTheme: org.defaultTheme,
+    preventiveThreshold: org.preventiveThreshold,
+    onboardingDone: org.onboardingDone,
+  };
 }
 
 export async function authRoutes(app: FastifyInstance, options: AuthRoutesOptions = {}) {
@@ -45,7 +91,7 @@ export async function authRoutes(app: FastifyInstance, options: AuthRoutesOption
     const { email, password } = parsed.data;
     const user = await prisma.user.findUnique({
       where: { email: email.toLowerCase().trim() },
-      include: { sector: true },
+      include: { sector: true, organization: true },
     });
 
     const recordFailure = () => {
@@ -77,6 +123,7 @@ export async function authRoutes(app: FastifyInstance, options: AuthRoutesOption
       name: user.name,
       role: user.role as AuthUserPayload['role'],
       sectorId: user.sectorId,
+      organizationId: user.organizationId,
     };
 
     const token = app.jwt.sign(payload, { expiresIn: '12h' });
@@ -90,6 +137,101 @@ export async function authRoutes(app: FastifyInstance, options: AuthRoutesOption
         role: user.role,
         shift: user.shift,
         sector: user.sector?.name ?? 'Sem setor',
+        organizationId: user.organizationId,
+        organization: serializeOrg(user.organization),
+      },
+    });
+  });
+
+  app.post('/auth/register-organization', async (request, reply) => {
+    const parsed = registerOrgSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+    }
+
+    const { organizationName, adminName, email, password, plan } = parsed.data;
+
+    const existingEmail = await prisma.user.findUnique({ where: { email } });
+    if (existingEmail) {
+      return reply.status(409).send({ error: 'Já existe uma conta cadastrada com este e-mail.' });
+    }
+
+    let slug = toSlug(organizationName);
+    const existingSlug = await prisma.organization.findUnique({ where: { slug } });
+    if (existingSlug) {
+      slug = `${slug}-${Math.random().toString(36).slice(2, 6)}`;
+    }
+
+    const passwordHash = await bcrypt.hash(password, 10);
+
+    const created = await prisma.$transaction(async (tx) => {
+      const org = await tx.organization.create({
+        data: {
+          name: organizationName,
+          slug,
+          plan,
+          defaultTheme: 'indigo',
+          preventiveThreshold: 5,
+          onboardingDone: false,
+        },
+      });
+
+      const tiSector = await tx.sector.create({
+        data: {
+          name: 'TI',
+          organizationId: org.id,
+        },
+      });
+
+      const adminUser = await tx.user.create({
+        data: {
+          name: adminName,
+          email,
+          passwordHash,
+          role: 'ADMIN',
+          shift: 'Comercial',
+          sectorId: tiSector.id,
+          organizationId: org.id,
+        },
+      });
+
+      await tx.auditLog.create({
+        data: {
+          organizationId: org.id,
+          actorId: adminUser.id,
+          actorEmail: adminUser.email,
+          action: 'ORG_REGISTERED',
+          targetType: 'Organization',
+          targetId: String(org.id),
+          details: `Organização "${org.name}" (plano ${org.plan}) criada.`,
+        },
+      });
+
+      return { org, tiSector, adminUser };
+    });
+
+    const payload: AuthUserPayload = {
+      sub: created.adminUser.id,
+      email: created.adminUser.email,
+      name: created.adminUser.name,
+      role: 'ADMIN',
+      sectorId: created.tiSector.id,
+      organizationId: created.org.id,
+    };
+
+    const token = app.jwt.sign(payload, { expiresIn: '12h' });
+
+    return reply.status(201).send({
+      token,
+      user: {
+        id: created.adminUser.id,
+        name: created.adminUser.name,
+        email: created.adminUser.email,
+        role: created.adminUser.role,
+        shift: created.adminUser.shift,
+        sector: created.tiSector.name,
+        organizationId: created.org.id,
+        organization: serializeOrg(created.org),
       },
     });
   });
@@ -98,7 +240,7 @@ export async function authRoutes(app: FastifyInstance, options: AuthRoutesOption
     const payload = request.user as AuthUserPayload;
     const user = await prisma.user.findUnique({
       where: { id: payload.sub },
-      include: { sector: true },
+      include: { sector: true, organization: true },
     });
 
     if (!user) {
@@ -112,6 +254,8 @@ export async function authRoutes(app: FastifyInstance, options: AuthRoutesOption
       role: user.role,
       shift: user.shift,
       sector: user.sector?.name ?? 'Sem setor',
+      organizationId: user.organizationId,
+      organization: serializeOrg(user.organization),
     });
   });
 }

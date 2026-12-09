@@ -3,6 +3,7 @@ import { EventEmitter } from 'node:events';
 export type RealtimeEvent =
   | {
       type: 'ticket:created';
+      organizationId: number;
       ticketId: number;
       protocol: string;
       title: string;
@@ -12,6 +13,7 @@ export type RealtimeEvent =
     }
   | {
       type: 'ticket:updated';
+      organizationId: number;
       ticketId: number;
       protocol: string;
       status: string;
@@ -21,6 +23,7 @@ export type RealtimeEvent =
     }
   | {
       type: 'chat:message';
+      organizationId: number;
       ticketId: number;
       protocol: string;
       senderId: number;
@@ -31,6 +34,7 @@ export type RealtimeEvent =
     }
   | {
       type: 'alert:created';
+      organizationId: number;
       equipmentId: number;
       assetCode: string;
       incidentCount: number;

@@ -12,11 +12,26 @@ let adminToken = '';
 let techToken = '';
 let userToken = '';
 let prodSectorId = 0;
+let org1Id = 0;
 
-describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
+describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
   before(async () => {
-    const prodSector = await prisma.sector.create({ data: { name: 'Produção' } });
-    const tiSector = await prisma.sector.create({ data: { name: 'TI' } });
+    const org1 = await prisma.organization.create({
+      data: {
+        name: 'Empresa Piloto 1',
+        slug: 'empresa-piloto-1',
+        plan: 'PRO',
+        onboardingDone: true,
+      },
+    });
+    org1Id = org1.id;
+
+    const prodSector = await prisma.sector.create({
+      data: { name: 'Produção', organizationId: org1Id },
+    });
+    const tiSector = await prisma.sector.create({
+      data: { name: 'TI', organizationId: org1Id },
+    });
     prodSectorId = prodSector.id;
 
     const passwordHash = await bcrypt.hash('123456', 10);
@@ -29,6 +44,7 @@ describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
         role: 'ADMIN',
         shift: 'Comercial',
         sectorId: tiSector.id,
+        organizationId: org1Id,
       },
     });
 
@@ -40,6 +56,7 @@ describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
         role: 'TECH',
         shift: 'Comercial',
         sectorId: tiSector.id,
+        organizationId: org1Id,
       },
     });
 
@@ -51,6 +68,7 @@ describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
         role: 'USER',
         shift: '1º Turno',
         sectorId: prodSector.id,
+        organizationId: org1Id,
       },
     });
 
@@ -520,5 +538,194 @@ describe('TI Conect API — Testes Automatizados (Etapa 2)', () => {
       controller.abort();
       await sseApp.close();
     }
+  });
+
+  let org2Token = '';
+  let org2SectorId = 0;
+
+  it('9. Multi-Tenant & Isolamento Estrito entre organizações', async () => {
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/auth/register-organization',
+      payload: {
+        organizationName: 'Empresa Beta Ltda',
+        adminName: 'Admin Beta',
+        email: 'admin@beta.local',
+        password: 'password123',
+        plan: 'PRO',
+      },
+    });
+    assert.equal(regRes.statusCode, 201);
+    const regBody = regRes.json();
+    org2Token = regBody.token as string;
+    assert.equal(regBody.user.organization.name, 'Empresa Beta Ltda');
+    assert.equal(regBody.user.organization.onboardingDone, false);
+
+    const org2SectorsRes = await app.inject({
+      method: 'GET',
+      url: '/sectors',
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(org2SectorsRes.statusCode, 200);
+    const org2Sectors = org2SectorsRes.json() as Array<{ id: number; name: string }>;
+    assert.equal(org2Sectors.length, 1);
+    org2SectorId = org2Sectors[0].id;
+
+    const eqRes = await app.inject({
+      method: 'POST',
+      url: '/equipments',
+      headers: { authorization: `Bearer ${org2Token}` },
+      payload: {
+        assetCode: 'IMP-900',
+        type: 'Impressora',
+        model: 'HP LaserJet',
+        sectorId: org2SectorId,
+      },
+    });
+    assert.equal(eqRes.statusCode, 201);
+
+    const tRes = await app.inject({
+      method: 'POST',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${org2Token}` },
+      payload: {
+        title: 'Chamado isolado Beta',
+        description: 'Teste de isolamento multi-tenant na Empresa Beta',
+        category: 'Hardware',
+        urgency: 'MEDIUM',
+        sectorId: org2SectorId,
+        shift: 'Comercial',
+        equipmentId: eqRes.json().id,
+      },
+    });
+    assert.equal(tRes.statusCode, 201);
+
+    // Verificar que Empresa Beta vê somente seus próprios tickets e usuários
+    const org2TicketsRes = await app.inject({
+      method: 'GET',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(org2TicketsRes.statusCode, 200);
+    const org2Tickets = org2TicketsRes.json() as Array<{ id: number; title: string }>;
+    assert.equal(org2Tickets.length, 1);
+    assert.equal(org2Tickets[0].title, 'Chamado isolado Beta');
+
+    const org2UsersRes = await app.inject({
+      method: 'GET',
+      url: '/users',
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(org2UsersRes.statusCode, 200);
+    assert.equal(org2UsersRes.json().length, 1);
+
+    // Tentar acessar ticket da Empresa 1 usando token da Empresa 2 -> 404
+    const org1TicketsRes = await app.inject({
+      method: 'GET',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    const org1TicketId = (org1TicketsRes.json() as Array<{ id: number }>)[0].id;
+
+    const crossTenantRes = await app.inject({
+      method: 'GET',
+      url: `/tickets/${org1TicketId}`,
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(crossTenantRes.statusCode, 404);
+  });
+
+  it('10. Onboarding (PATCH /organization) e Importação CSV em Lote', async () => {
+    const patchOrg = await app.inject({
+      method: 'PATCH',
+      url: '/organization',
+      headers: { authorization: `Bearer ${org2Token}` },
+      payload: {
+        preventiveThreshold: 3,
+        defaultTheme: 'teal',
+        onboardingDone: true,
+      },
+    });
+    assert.equal(patchOrg.statusCode, 200);
+    assert.equal(patchOrg.json().preventiveThreshold, 3);
+    assert.equal(patchOrg.json().onboardingDone, true);
+
+    const importRes = await app.inject({
+      method: 'POST',
+      url: '/equipments/import',
+      headers: { authorization: `Bearer ${org2Token}` },
+      payload: {
+        items: [
+          {
+            assetCode: 'CPU-201',
+            type: 'Desktop',
+            model: 'Dell OptiPlex 3090',
+            sectorName: 'Expedição',
+          },
+          {
+            assetCode: 'IMP-202',
+            type: 'Impressora',
+            model: 'Zebra ZT230',
+            sectorName: 'TI',
+          },
+          {
+            assetCode: 'CPU-201',
+            type: 'Desktop',
+            model: 'Duplicado',
+            sectorName: 'Expedição',
+          },
+        ],
+      },
+    });
+    assert.equal(importRes.statusCode, 201);
+    const body = importRes.json();
+    assert.equal(body.created, 2);
+    assert.equal(body.skipped, 1);
+  });
+
+  it('11. LGPD: Anonimização irreversível de usuário e Trilha de Auditoria', async () => {
+    const createRes = await app.inject({
+      method: 'POST',
+      url: '/users',
+      headers: { authorization: `Bearer ${org2Token}` },
+      payload: {
+        name: 'Ex Colaborador Beta',
+        email: 'excolaborador@beta.local',
+        password: 'password123',
+        role: 'USER',
+        shift: '1º Turno',
+        sectorId: org2SectorId,
+      },
+    });
+    assert.equal(createRes.statusCode, 201);
+    const targetId = createRes.json().id as number;
+
+    const anonRes = await app.inject({
+      method: 'POST',
+      url: `/users/${targetId}/anonymize`,
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(anonRes.statusCode, 200);
+    const anonUser = anonRes.json();
+    assert.match(anonUser.name, /^Usuário Anonimizado/);
+    assert.match(anonUser.email, /@anonymized\.local$/);
+    assert.equal(anonUser.active, false);
+
+    const blockedLogin = await app.inject({
+      method: 'POST',
+      url: '/auth/login',
+      payload: { email: 'excolaborador@beta.local', password: 'password123' },
+    });
+    assert.equal(blockedLogin.statusCode, 401);
+
+    const auditRes = await app.inject({
+      method: 'GET',
+      url: '/audit-logs',
+      headers: { authorization: `Bearer ${org2Token}` },
+    });
+    assert.equal(auditRes.statusCode, 200);
+    const actions = (auditRes.json() as Array<{ action: string }>).map((a) => a.action);
+    assert.ok(actions.includes('USER_ANONYMIZED'));
+    assert.ok(actions.includes('EQUIPMENTS_IMPORTED'));
   });
 });

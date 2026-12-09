@@ -7,6 +7,7 @@ export interface AuthUserPayload {
   name: string;
   role: 'USER' | 'TECH' | 'SUPERVISOR' | 'ADMIN';
   sectorId: number | null;
+  organizationId: number;
 }
 
 export async function authenticate(request: FastifyRequest, reply: FastifyReply) {
@@ -25,6 +26,7 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
       name: true,
       role: true,
       sectorId: true,
+      organizationId: true,
       active: true,
     },
   });
@@ -39,6 +41,7 @@ export async function authenticate(request: FastifyRequest, reply: FastifyReply)
     name: dbUser.name,
     role: dbUser.role as AuthUserPayload['role'],
     sectorId: dbUser.sectorId,
+    organizationId: dbUser.organizationId,
   } satisfies AuthUserPayload;
 }
 

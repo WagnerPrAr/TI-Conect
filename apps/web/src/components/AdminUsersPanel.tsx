@@ -1,7 +1,20 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { Building2, Plus, Search, Trash2, UserCheck, UserPlus, UserX } from 'lucide-react';
+import {
+  Building2,
+  FileCheck2,
+  Plus,
+  RefreshCw,
+  Rocket,
+  Search,
+  ShieldAlert,
+  Trash2,
+  UserCheck,
+  UserPlus,
+  UserX,
+} from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore, type UserProfile } from '../stores/authStore';
+import { OnboardingWizard } from './OnboardingWizard';
 
 interface SectorItem {
   id: number;
@@ -23,6 +36,16 @@ interface AdminUserItem {
   };
 }
 
+interface AuditLogItem {
+  id: number;
+  actorEmail: string;
+  action: string;
+  targetType: string;
+  targetId: string | null;
+  details: string | null;
+  createdAt: string;
+}
+
 const ROLE_OPTIONS: Array<{ value: UserProfile['role']; label: string }> = [
   { value: 'USER', label: 'Colaborador' },
   { value: 'TECH', label: 'Técnico de TI' },
@@ -34,8 +57,10 @@ export function AdminUsersPanel() {
   const { token, user: currentUser } = useAuthStore();
   const [users, setUsers] = useState<AdminUserItem[]>([]);
   const [sectors, setSectors] = useState<SectorItem[]>([]);
+  const [auditLogs, setAuditLogs] = useState<AuditLogItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [showOnboarding, setShowOnboarding] = useState(false);
 
   // Setor form
   const [newSectorName, setNewSectorName] = useState('');
@@ -55,12 +80,14 @@ export function AdminUsersPanel() {
     if (!token) return;
     setLoading(true);
     try {
-      const [usersRes, sectorsRes] = await Promise.all([
+      const [usersRes, sectorsRes, auditRes] = await Promise.all([
         fetch('/api/users', { headers: { Authorization: `Bearer ${token}` } }),
         fetch('/api/sectors', { headers: { Authorization: `Bearer ${token}` } }),
+        fetch('/api/audit-logs', { headers: { Authorization: `Bearer ${token}` } }),
       ]);
       const usersData = await usersRes.json();
       const sectorsData = await sectorsRes.json();
+      const auditData = await auditRes.json();
 
       if (!usersRes.ok) throw new Error(usersData.error ?? 'Erro ao carregar usuários.');
       if (Array.isArray(usersData)) setUsers(usersData);
@@ -68,6 +95,7 @@ export function AdminUsersPanel() {
         setSectors(sectorsData);
         if (!sectorId && sectorsData[0]) setSectorId(String(sectorsData[0].id));
       }
+      if (Array.isArray(auditData)) setAuditLogs(auditData);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erro ao carregar administração.');
     } finally {
@@ -181,15 +209,77 @@ export function AdminUsersPanel() {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Erro ao atualizar usuário.');
-      setUsers((prev) => prev.map((u) => (u.id === targetUser.id ? data : u)));
       toast.success(`Usuário "${targetUser.name}" atualizado.`);
+      loadAll();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erro ao atualizar usuário.');
     }
   }
 
+  async function handleAnonymizeUser(targetUser: AdminUserItem) {
+    if (!token) return;
+    const confirmed = window.confirm(
+      `Anonimizar "${targetUser.name}" conforme LGPD?\nNome e e-mail serão removidos irreversivelmente e o acesso será bloqueado.`
+    );
+    if (!confirmed) return;
+
+    try {
+      const res = await fetch(`/api/users/${targetUser.id}/anonymize`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? 'Erro ao anonimizar usuário.');
+      toast.success('Usuário anonimizado conforme LGPD.');
+      loadAll();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao anonimizar usuário.');
+    }
+  }
+
+  const org = currentUser?.organization;
+
   return (
     <div className="space-y-4">
+      {/* Bloco 0: Empresa & Onboarding */}
+      <section
+        className="flex flex-col justify-between gap-3 rounded-2xl border p-4 sm:flex-row sm:items-center"
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="break-words text-sm font-bold">
+              {org?.name ?? 'Empresa'}
+            </h2>
+            {org && (
+              <span
+                className="rounded-full px-2 py-0.5 text-[11px] font-semibold"
+                style={{
+                  backgroundColor: 'var(--primary-soft)',
+                  color: 'var(--primary-soft-text)',
+                }}
+              >
+                Plano {org.plan}
+              </span>
+            )}
+          </div>
+          <p className="text-xs" style={{ color: 'var(--text-muted)' }}>
+            Limite de alerta preventivo: <strong>{org?.preventiveThreshold ?? 5}</strong> chamados em
+            30 dias · Importação em lote e configuração guiada disponíveis.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setShowOnboarding(true)}
+          className="inline-flex w-full shrink-0 items-center justify-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-semibold text-white transition-transform active:scale-95 sm:w-auto"
+          style={{ backgroundColor: 'var(--primary)' }}
+        >
+          <Rocket className="h-3.5 w-3.5" />
+          <span>Abrir Assistente de Configuração / Importar CSV</span>
+        </button>
+      </section>
+
       {/* Bloco 1: Gestão de Setores */}
       <section
         className="rounded-2xl border p-4"
@@ -482,6 +572,23 @@ export function AdminUsersPanel() {
                         </>
                       )}
                     </button>
+
+                    {!isSelf && !u.email.endsWith('@anonymized.local') && (
+                      <button
+                        type="button"
+                        onClick={() => handleAnonymizeUser(u)}
+                        className="inline-flex items-center gap-1 rounded-xl border px-2.5 py-2 text-xs font-semibold transition-transform active:scale-95"
+                        style={{
+                          backgroundColor: 'var(--surface)',
+                          borderColor: 'var(--border)',
+                          color: 'var(--text-muted)',
+                        }}
+                        title="Remover nome e e-mail irreversivelmente conforme LGPD"
+                      >
+                        <ShieldAlert className="h-3.5 w-3.5" />
+                        <span>Anonimizar (LGPD)</span>
+                      </button>
+                    )}
                   </div>
                 </article>
               );
@@ -489,6 +596,69 @@ export function AdminUsersPanel() {
           </div>
         )}
       </section>
+
+      {/* Bloco 3: Trilha de Auditoria (LGPD) */}
+      <section
+        className="rounded-2xl border p-4"
+        style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+      >
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <FileCheck2 className="h-4 w-4 shrink-0" style={{ color: 'var(--primary)' }} />
+            <h2 className="text-sm font-bold">Trilha de Auditoria (LGPD)</h2>
+          </div>
+          <button
+            type="button"
+            onClick={loadAll}
+            className="inline-flex items-center gap-1 text-xs font-medium"
+            style={{ color: 'var(--primary)' }}
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>Atualizar</span>
+          </button>
+        </div>
+
+        {auditLogs.length === 0 ? (
+          <p className="py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+            Nenhum registro de auditoria até o momento.
+          </p>
+        ) : (
+          <div className="max-h-72 space-y-2 overflow-y-auto">
+            {auditLogs.map((log) => (
+              <div
+                key={log.id}
+                className="rounded-xl border p-2.5 text-xs"
+                style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+              >
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span
+                    className="font-mono-code rounded px-1.5 py-0.5 text-[11px] font-bold"
+                    style={{
+                      backgroundColor: 'var(--primary-soft)',
+                      color: 'var(--primary-soft-text)',
+                    }}
+                  >
+                    {log.action}
+                  </span>
+                  <span style={{ color: 'var(--text-muted)' }}>
+                    {new Date(log.createdAt).toLocaleString('pt-BR')}
+                  </span>
+                </div>
+                <p className="mt-1 break-all font-medium">{log.actorEmail}</p>
+                {log.details && (
+                  <p className="break-words" style={{ color: 'var(--text-muted)' }}>
+                    {log.details}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {showOnboarding && (
+        <OnboardingWizard onClose={() => setShowOnboarding(false)} onCompleted={loadAll} />
+      )}
     </div>
   );
 }

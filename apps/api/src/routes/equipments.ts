@@ -1,7 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
-import { authenticate, requireRoles } from '../middleware/auth.js';
+import { authenticate, requireRoles, type AuthUserPayload } from '../middleware/auth.js';
+import { recordAuditLog } from '../lib/audit.js';
 
 const createEquipmentSchema = z.object({
   assetCode: z
@@ -21,27 +22,60 @@ const updateEquipmentSchema = z.object({
   model: z.string().trim().min(2).optional(),
 });
 
+const importEquipmentsSchema = z.object({
+  items: z
+    .array(
+      z.object({
+        assetCode: z
+          .string()
+          .trim()
+          .min(2)
+          .max(30)
+          .transform((v) => v.toUpperCase()),
+        type: z.string().trim().min(2).max(50),
+        model: z.string().trim().min(2).max(100),
+        sectorName: z.string().trim().min(2).max(60),
+      })
+    )
+    .min(1, 'Envie ao menos 1 equipamento para importação.')
+    .max(200, 'Limite de 200 equipamentos por importação.'),
+});
+
 export async function equipmentRoutes(app: FastifyInstance) {
-  app.get('/sectors', { preHandler: [authenticate] }, async () => {
-    return prisma.sector.findMany({ orderBy: { name: 'asc' } });
+  app.get('/sectors', { preHandler: [authenticate] }, async (request) => {
+    const user = request.user as AuthUserPayload;
+    return prisma.sector.findMany({
+      where: { organizationId: user.organizationId },
+      orderBy: { name: 'asc' },
+    });
   });
 
   app.get('/equipments', { preHandler: [authenticate] }, async (request) => {
+    const user = request.user as AuthUserPayload;
     const query = request.query as { q?: string };
     const search = query.q?.trim().toLowerCase();
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
-    const equipments = await prisma.equipment.findMany({
-      include: {
-        sector: true,
-        tickets: {
-          where: { createdAt: { gte: thirtyDaysAgo } },
-          select: { id: true },
+    const [org, equipments] = await Promise.all([
+      prisma.organization.findUnique({
+        where: { id: user.organizationId },
+        select: { preventiveThreshold: true },
+      }),
+      prisma.equipment.findMany({
+        where: { organizationId: user.organizationId },
+        include: {
+          sector: true,
+          tickets: {
+            where: { createdAt: { gte: thirtyDaysAgo } },
+            select: { id: true },
+          },
+          _count: { select: { tickets: true } },
         },
-        _count: { select: { tickets: true } },
-      },
-      orderBy: { assetCode: 'asc' },
-    });
+        orderBy: { assetCode: 'asc' },
+      }),
+    ]);
+
+    const threshold = org?.preventiveThreshold ?? 5;
 
     const formatted = equipments.map((eq) => ({
       id: eq.id,
@@ -53,7 +87,7 @@ export async function equipmentRoutes(app: FastifyInstance) {
       sector: eq.sector,
       totalTickets: eq._count.tickets,
       ticketsLast30d: eq.tickets.length,
-      needsPreventive: eq.tickets.length >= 5,
+      needsPreventive: eq.tickets.length >= threshold,
     }));
 
     if (!search) return formatted;
@@ -64,41 +98,49 @@ export async function equipmentRoutes(app: FastifyInstance) {
   });
 
   app.get('/equipments/:id/history', { preHandler: [authenticate] }, async (request, reply) => {
+    const user = request.user as AuthUserPayload;
     const params = request.params as { id: string };
     const id = Number(params.id);
     if (!Number.isInteger(id)) {
       return reply.status(400).send({ error: 'ID de equipamento inválido.' });
     }
 
-    const equipment = await prisma.equipment.findUnique({
-      where: { id },
-      include: {
-        sector: true,
-        tickets: {
-          include: {
-            requester: { select: { id: true, name: true } },
-            technician: { select: { id: true, name: true } },
+    const [org, equipment] = await Promise.all([
+      prisma.organization.findUnique({
+        where: { id: user.organizationId },
+        select: { preventiveThreshold: true },
+      }),
+      prisma.equipment.findFirst({
+        where: { id, organizationId: user.organizationId },
+        include: {
+          sector: true,
+          tickets: {
+            include: {
+              requester: { select: { id: true, name: true } },
+              technician: { select: { id: true, name: true } },
+            },
+            orderBy: { createdAt: 'desc' },
           },
-          orderBy: { createdAt: 'desc' },
+          alerts: {
+            orderBy: { createdAt: 'desc' },
+            take: 5,
+          },
         },
-        alerts: {
-          orderBy: { createdAt: 'desc' },
-          take: 5,
-        },
-      },
-    });
+      }),
+    ]);
 
     if (!equipment) {
       return reply.status(404).send({ error: 'Equipamento não encontrado.' });
     }
 
+    const threshold = org?.preventiveThreshold ?? 5;
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
     const ticketsLast30d = equipment.tickets.filter((t) => t.createdAt >= thirtyDaysAgo).length;
 
     return reply.send({
       ...equipment,
       ticketsLast30d,
-      needsPreventive: ticketsLast30d >= 5,
+      needsPreventive: ticketsLast30d >= threshold,
     });
   });
 
@@ -106,13 +148,26 @@ export async function equipmentRoutes(app: FastifyInstance) {
     '/equipments',
     { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
+      const user = request.user as AuthUserPayload;
       const parsed = createEquipmentSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
       }
 
+      const validSector = await prisma.sector.findFirst({
+        where: { id: parsed.data.sectorId, organizationId: user.organizationId },
+      });
+      if (!validSector) {
+        return reply.status(400).send({ error: 'Setor inválido para esta organização.' });
+      }
+
       const existing = await prisma.equipment.findUnique({
-        where: { assetCode: parsed.data.assetCode },
+        where: {
+          organizationId_assetCode: {
+            organizationId: user.organizationId,
+            assetCode: parsed.data.assetCode,
+          },
+        },
       });
       if (existing) {
         return reply
@@ -121,7 +176,10 @@ export async function equipmentRoutes(app: FastifyInstance) {
       }
 
       const created = await prisma.equipment.create({
-        data: parsed.data,
+        data: {
+          ...parsed.data,
+          organizationId: user.organizationId,
+        },
         include: { sector: true },
       });
 
@@ -134,10 +192,88 @@ export async function equipmentRoutes(app: FastifyInstance) {
     }
   );
 
+  app.post(
+    '/equipments/import',
+    { preHandler: [requireRoles('TECH', 'ADMIN')] },
+    async (request, reply) => {
+      const user = request.user as AuthUserPayload;
+      const parsed = importEquipmentsSchema.safeParse(request.body);
+      if (!parsed.success) {
+        return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+      }
+
+      const sectors = await prisma.sector.findMany({
+        where: { organizationId: user.organizationId },
+      });
+      const sectorMap = new Map<string, number>();
+      for (const s of sectors) {
+        sectorMap.set(s.name.toLowerCase(), s.id);
+      }
+
+      let created = 0;
+      let skipped = 0;
+      const errors: string[] = [];
+
+      for (const item of parsed.data.items) {
+        try {
+          let sectorId = sectorMap.get(item.sectorName.toLowerCase());
+          if (!sectorId) {
+            const newSector = await prisma.sector.create({
+              data: { name: item.sectorName, organizationId: user.organizationId },
+            });
+            sectorId = newSector.id;
+            sectorMap.set(newSector.name.toLowerCase(), sectorId);
+          }
+
+          const existing = await prisma.equipment.findUnique({
+            where: {
+              organizationId_assetCode: {
+                organizationId: user.organizationId,
+                assetCode: item.assetCode,
+              },
+            },
+          });
+
+          if (existing) {
+            skipped += 1;
+            continue;
+          }
+
+          await prisma.equipment.create({
+            data: {
+              assetCode: item.assetCode,
+              type: item.type,
+              model: item.model,
+              sectorId,
+              organizationId: user.organizationId,
+            },
+          });
+          created += 1;
+        } catch (err) {
+          errors.push(
+            `${item.assetCode}: ${err instanceof Error ? err.message : 'erro inesperado'}`
+          );
+        }
+      }
+
+      await recordAuditLog({
+        organizationId: user.organizationId,
+        actorId: user.sub,
+        actorEmail: user.email,
+        action: 'EQUIPMENTS_IMPORTED',
+        targetType: 'Equipment',
+        details: `Importação CSV: ${created} criado(s), ${skipped} ignorado(s).`,
+      });
+
+      return reply.status(201).send({ created, skipped, errors });
+    }
+  );
+
   app.patch(
     '/equipments/:id',
     { preHandler: [requireRoles('TECH', 'ADMIN')] },
     async (request, reply) => {
+      const user = request.user as AuthUserPayload;
       const params = request.params as { id: string };
       const id = Number(params.id);
       if (!Number.isInteger(id)) {
@@ -147,6 +283,22 @@ export async function equipmentRoutes(app: FastifyInstance) {
       const parsed = updateEquipmentSchema.safeParse(request.body);
       if (!parsed.success) {
         return reply.status(400).send({ error: parsed.error.issues[0]?.message ?? 'Dados inválidos.' });
+      }
+
+      const existing = await prisma.equipment.findFirst({
+        where: { id, organizationId: user.organizationId },
+      });
+      if (!existing) {
+        return reply.status(404).send({ error: 'Equipamento não encontrado.' });
+      }
+
+      if (parsed.data.sectorId) {
+        const validSector = await prisma.sector.findFirst({
+          where: { id: parsed.data.sectorId, organizationId: user.organizationId },
+        });
+        if (!validSector) {
+          return reply.status(400).send({ error: 'Setor inválido para esta organização.' });
+        }
       }
 
       const updated = await prisma.equipment.update({

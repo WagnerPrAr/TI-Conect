@@ -7,13 +7,37 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model Organization {
+  id                  Int                @id @default(autoincrement())
+  name                String
+  slug                String             @unique
+  /// STARTER | PRO | ENTERPRISE
+  plan                String             @default("STARTER")
+  defaultTheme        String             @default("indigo")
+  preventiveThreshold Int                @default(5)
+  onboardingDone      Boolean            @default(false)
+  sectors             Sector[]
+  users               User[]
+  equipments          Equipment[]
+  tickets             Ticket[]
+  triages             TriageResponse[]
+  alerts              PreventiveAlert[]
+  articles            KnowledgeArticle[]
+  auditLogs           AuditLog[]
+  createdAt           DateTime           @default(now())
+}
+
 model Sector {
-  id         Int         @id @default(autoincrement())
-  name       String      @unique
-  users      User[]
-  equipments Equipment[]
-  tickets    Ticket[]
-  createdAt  DateTime    @default(now())
+  id             Int          @id @default(autoincrement())
+  name           String
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  users          User[]
+  equipments     Equipment[]
+  tickets        Ticket[]
+  createdAt      DateTime     @default(now())
+
+  @@unique([organizationId, name])
 }
 
 model User {
@@ -25,6 +49,8 @@ model User {
   role             String        @default("USER")
   shift            String        @default("1º Turno")
   active           Boolean       @default(true)
+  organizationId   Int
+  organization     Organization  @relation(fields: [organizationId], references: [id])
   sectorId         Int?
   sector           Sector?       @relation(fields: [sectorId], references: [id])
   requestedTickets Ticket[]      @relation("RequesterTickets")
@@ -35,56 +61,66 @@ model User {
 }
 
 model Equipment {
-  id         Int               @id @default(autoincrement())
-  assetCode  String            @unique
-  type       String
-  model      String
+  id             Int               @id @default(autoincrement())
+  assetCode      String
+  type           String
+  model          String
   /// ACTIVE | MAINTENANCE | RETIRED
-  status     String            @default("ACTIVE")
-  sectorId   Int
-  sector     Sector            @relation(fields: [sectorId], references: [id])
-  tickets    Ticket[]
-  alerts     PreventiveAlert[]
-  createdAt  DateTime          @default(now())
+  status         String            @default("ACTIVE")
+  organizationId Int
+  organization   Organization      @relation(fields: [organizationId], references: [id])
+  sectorId       Int
+  sector         Sector            @relation(fields: [sectorId], references: [id])
+  tickets        Ticket[]
+  alerts         PreventiveAlert[]
+  createdAt      DateTime          @default(now())
+
+  @@unique([organizationId, assetCode])
 }
 
 model Ticket {
-  id             Int             @id @default(autoincrement())
-  protocol       String          @unique
-  title          String
-  description    String
-  category       String
-  shift          String
+  id              Int             @id @default(autoincrement())
+  protocol        String
+  title           String
+  description     String
+  category        String
+  shift           String
   /// NONE | LOW | MEDIUM | HIGH | CRITICAL
-  urgency        String          @default("MEDIUM")
+  urgency         String          @default("MEDIUM")
   /// OPEN | ANALYZING | IN_PROGRESS | WAITING_RESOURCE | CLOSED | CANCELED
-  status         String          @default("OPEN")
-  attachmentPath String?
-  requesterId    Int
-  requester      User            @relation("RequesterTickets", fields: [requesterId], references: [id])
-  technicianId   Int?
-  technician     User?           @relation("TechnicianTickets", fields: [technicianId], references: [id])
-  equipmentId    Int?
-  equipment      Equipment?      @relation(fields: [equipmentId], references: [id])
-  sectorId       Int
-  sector         Sector          @relation(fields: [sectorId], references: [id])
-  triage         TriageResponse?
-  logs           TicketLog[]
-  chatMessages   ChatMessage[]
+  status          String          @default("OPEN")
+  attachmentPath  String?
+  organizationId  Int
+  organization    Organization    @relation(fields: [organizationId], references: [id])
+  requesterId     Int
+  requester       User            @relation("RequesterTickets", fields: [requesterId], references: [id])
+  technicianId    Int?
+  technician      User?           @relation("TechnicianTickets", fields: [technicianId], references: [id])
+  equipmentId     Int?
+  equipment       Equipment?      @relation(fields: [equipmentId], references: [id])
+  sectorId        Int
+  sector          Sector          @relation(fields: [sectorId], references: [id])
+  triage          TriageResponse?
+  logs            TicketLog[]
+  chatMessages    ChatMessage[]
   createdAt       DateTime        @default(now())
   updatedAt       DateTime        @updatedAt
   closedAt        DateTime?
   firstResponseAt DateTime?
   slaDueAt        DateTime?
+
+  @@unique([organizationId, protocol])
 }
 
 model TriageResponse {
-  id               Int      @id @default(autoincrement())
-  ticketId         Int?     @unique
-  ticket           Ticket?  @relation(fields: [ticketId], references: [id])
+  id               Int          @id @default(autoincrement())
+  organizationId   Int
+  organization     Organization @relation(fields: [organizationId], references: [id])
+  ticketId         Int?         @unique
+  ticket           Ticket?      @relation(fields: [ticketId], references: [id])
   answersJson      String
-  resolvedAtTriage Boolean  @default(false)
-  createdAt        DateTime @default(now())
+  resolvedAtTriage Boolean      @default(false)
+  createdAt        DateTime     @default(now())
 }
 
 model TicketLog {
@@ -100,14 +136,16 @@ model TicketLog {
 }
 
 model PreventiveAlert {
-  id            Int       @id @default(autoincrement())
-  equipmentId   Int
-  equipment     Equipment @relation(fields: [equipmentId], references: [id])
-  incidentCount Int
-  reason        String
+  id             Int          @id @default(autoincrement())
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  equipmentId    Int
+  equipment      Equipment    @relation(fields: [equipmentId], references: [id])
+  incidentCount  Int
+  reason         String
   /// OPEN | ACKNOWLEDGED | RESOLVED
-  status        String    @default("OPEN")
-  createdAt     DateTime  @default(now())
+  status         String       @default("OPEN")
+  createdAt      DateTime     @default(now())
 }
 
 model ChatMessage {
@@ -121,13 +159,28 @@ model ChatMessage {
 }
 
 model KnowledgeArticle {
-  id        Int      @id @default(autoincrement())
-  title     String
-  category  String
-  summary   String
-  steps     String
-  published Boolean  @default(true)
-  authorId  Int?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id             Int          @id @default(autoincrement())
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  title          String
+  category       String
+  summary        String
+  steps          String
+  published      Boolean      @default(true)
+  authorId       Int?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+}
+
+model AuditLog {
+  id             Int          @id @default(autoincrement())
+  organizationId Int
+  organization   Organization @relation(fields: [organizationId], references: [id])
+  actorId        Int?
+  actorEmail     String
+  action         String
+  targetType     String
+  targetId       String?
+  details        String?
+  createdAt      DateTime     @default(now())
 }

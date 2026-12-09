@@ -12,12 +12,13 @@ const createArticleSchema = z.object({
 
 export async function knowledgeRoutes(app: FastifyInstance) {
   app.get('/knowledge', { preHandler: [authenticate] }, async (request) => {
+    const user = request.user as AuthUserPayload;
     const query = request.query as { q?: string; category?: string };
     const search = query.q?.trim().toLowerCase() ?? '';
     const category = query.category?.trim().toLowerCase() ?? '';
 
     const articles = await prisma.knowledgeArticle.findMany({
-      where: { published: true },
+      where: { published: true, organizationId: user.organizationId },
       orderBy: { updatedAt: 'desc' },
     });
 
@@ -46,6 +47,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
           ...parsed.data,
           published: true,
           authorId: user.sub,
+          organizationId: user.organizationId,
         },
       });
 
@@ -57,12 +59,15 @@ export async function knowledgeRoutes(app: FastifyInstance) {
     '/knowledge/:id',
     { preHandler: [requireRoles('TECH', 'ADMIN')] },
     async (request, reply) => {
+      const user = request.user as AuthUserPayload;
       const id = Number((request.params as { id: string }).id);
       if (!Number.isInteger(id)) {
         return reply.status(400).send({ error: 'ID inválido.' });
       }
 
-      const existing = await prisma.knowledgeArticle.findUnique({ where: { id } });
+      const existing = await prisma.knowledgeArticle.findFirst({
+        where: { id, organizationId: user.organizationId },
+      });
       if (!existing) {
         return reply.status(404).send({ error: 'Artigo não encontrado.' });
       }
