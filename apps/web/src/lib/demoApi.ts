@@ -1,6 +1,6 @@
 import type { SlaState, SlaStatus } from '../components/SlaBadge';
 
-export const DEMO_STORAGE_KEY = 'ti-conect:demo-db-v1';
+export const DEMO_STORAGE_KEY = 'ti-conect:demo-db-v2';
 
 interface DemoOrg {
   id: number;
@@ -78,6 +78,7 @@ interface DemoTicket {
   closedAt: string | null;
   firstResponseAt: string | null;
   slaDueAt: string;
+  maintenanceCost: number | null;
 }
 
 interface DemoTriage {
@@ -151,6 +152,125 @@ const URGENCY_WEIGHT: Record<string, number> = {
   NONE: 1,
 };
 
+const CHAT_ELIGIBLE_URGENCIES = new Set(['MEDIUM', 'HIGH', 'CRITICAL']);
+
+const MONTH_NAMES_PT = [
+  'Jan',
+  'Fev',
+  'Mar',
+  'Abr',
+  'Mai',
+  'Jun',
+  'Jul',
+  'Ago',
+  'Set',
+  'Out',
+  'Nov',
+  'Dez',
+];
+
+const URGENCY_LABELS_LIST = [
+  { level: 'CRITICAL', label: 'Crítica' },
+  { level: 'HIGH', label: 'Alta' },
+  { level: 'MEDIUM', label: 'Média' },
+  { level: 'LOW', label: 'Baixa' },
+  { level: 'NONE', label: 'Sem urgência' },
+];
+
+function roundCurrency(value: number): number {
+  return Math.round(value * 100) / 100;
+}
+
+function formatBrl(value: number): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+}
+
+function isPricedCost(value: number | null | undefined): value is number {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
+function getTicketCostDate(t: { createdAt: string; closedAt: string | null }): Date {
+  return new Date(t.closedAt ?? t.createdAt);
+}
+
+function groupTicketsCostByPeriod(tickets: Array<{ maintenanceCost: number; refDate: Date }>) {
+  const monthlyMap = new Map<string, { year: string; label: string; totalCost: number; count: number }>();
+  const annualMap = new Map<string, { year: string; label: string; totalCost: number; count: number }>();
+
+  for (const t of tickets) {
+    const yearNum = t.refDate.getUTCFullYear();
+    const monthNum = t.refDate.getUTCMonth() + 1;
+    const yearStr = String(yearNum);
+    const monthKey = `${yearStr}-${String(monthNum).padStart(2, '0')}`;
+    const monthLabel = `${MONTH_NAMES_PT[monthNum - 1]}/${yearStr}`;
+
+    const mCur = monthlyMap.get(monthKey) ?? {
+      year: yearStr,
+      label: monthLabel,
+      totalCost: 0,
+      count: 0,
+    };
+    mCur.totalCost = roundCurrency(mCur.totalCost + t.maintenanceCost);
+    mCur.count += 1;
+    monthlyMap.set(monthKey, mCur);
+
+    const aCur = annualMap.get(yearStr) ?? {
+      year: yearStr,
+      label: yearStr,
+      totalCost: 0,
+      count: 0,
+    };
+    aCur.totalCost = roundCurrency(aCur.totalCost + t.maintenanceCost);
+    aCur.count += 1;
+    annualMap.set(yearStr, aCur);
+  }
+
+  const monthly = Array.from(monthlyMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, v]) => ({
+      key,
+      label: v.label,
+      year: v.year,
+      totalCost: v.totalCost,
+      count: v.count,
+      avgCost: roundCurrency(v.totalCost / v.count),
+    }));
+
+  const annual = Array.from(annualMap.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([key, v]) => ({
+      key,
+      label: v.label,
+      year: v.year,
+      totalCost: v.totalCost,
+      count: v.count,
+      avgCost: roundCurrency(v.totalCost / v.count),
+    }));
+
+  return { monthly, annual };
+}
+
+function buildDemoEquipmentCostBreakdown(tickets: DemoTicket[]) {
+  const nonCanceled = tickets.filter((t) => t.status !== 'CANCELED');
+  const priced = nonCanceled
+    .filter((t) => isPricedCost(t.maintenanceCost))
+    .map((t) => ({
+      maintenanceCost: t.maintenanceCost as number,
+      refDate: getTicketCostDate(t),
+    }));
+
+  const uninformedCount = nonCanceled.filter(
+    (t) => t.status === 'CLOSED' && !isPricedCost(t.maintenanceCost)
+  ).length;
+
+  const totalCost = roundCurrency(priced.reduce((sum, t) => sum + t.maintenanceCost, 0));
+  const pricedCount = priced.length;
+  const averageCost = pricedCount > 0 ? roundCurrency(totalCost / pricedCount) : null;
+  const { monthly, annual } = groupTicketsCostByPeriod(priced);
+
+  return { totalCost, averageCost, pricedCount, uninformedCount, monthly, annual };
+}
+
 function computeSlaDueAt(urgency: string, createdAt: Date): Date {
   const policy = SLA_POLICY_MINUTES[urgency] ?? SLA_POLICY_MINUTES.MEDIUM;
   return new Date(createdAt.getTime() + policy.resolution * 60_000);
@@ -200,6 +320,7 @@ function computeSlaState(ticket: DemoTicket): SlaState {
 function createInitialDb(): DemoDb {
   const now = Date.now();
   const isoAgo = (mins: number) => new Date(now - mins * 60_000).toISOString();
+  const daysAgoIso = (days: number) => new Date(now - days * 24 * 3_600_000).toISOString();
   const isoAhead = (hours: number) => new Date(now + hours * 3_600_000).toISOString();
 
   return {
@@ -296,6 +417,7 @@ function createInitialDb(): DemoDb {
         closedAt: null,
         firstResponseAt: isoAgo(20),
         slaDueAt: isoAhead(1.6),
+        maintenanceCost: null,
       },
       {
         id: 2,
@@ -317,6 +439,7 @@ function createInitialDb(): DemoDb {
         closedAt: null,
         firstResponseAt: isoAgo(160),
         slaDueAt: isoAhead(5),
+        maintenanceCost: null,
       },
       {
         id: 3,
@@ -338,6 +461,7 @@ function createInitialDb(): DemoDb {
         closedAt: null,
         firstResponseAt: null,
         slaDueAt: isoAhead(20),
+        maintenanceCost: null,
       },
       {
         id: 4,
@@ -359,6 +483,117 @@ function createInitialDb(): DemoDb {
         closedAt: isoAgo(360),
         firstResponseAt: isoAgo(405),
         slaDueAt: isoAhead(41),
+        maintenanceCost: 85.0,
+      },
+      {
+        id: 5,
+        protocol: 'TC-0455',
+        title: 'Troca de cabeça térmica da impressora Zebra',
+        description: 'Falha recorrente na impressão de códigos de barras de expedição.',
+        category: 'Impressora',
+        shift: '1º Turno',
+        urgency: 'HIGH',
+        status: 'CLOSED',
+        attachmentPath: null,
+        organizationId: 1,
+        requesterId: 3,
+        technicianId: 2,
+        equipmentId: 2,
+        sectorId: 2,
+        triageAnswers: { restarted: true, cables_checked: true, powered_on: true, has_error_message: true, affects_others: false },
+        createdAt: daysAgoIso(25),
+        closedAt: daysAgoIso(24),
+        firstResponseAt: daysAgoIso(25),
+        slaDueAt: daysAgoIso(24),
+        maintenanceCost: 420.5,
+      },
+      {
+        id: 6,
+        protocol: 'TC-0442',
+        title: 'Substituição de fonte redundante do servidor',
+        description: 'Alarme sonoro na fonte secundária do rack principal.',
+        category: 'Hardware',
+        shift: 'Comercial',
+        urgency: 'CRITICAL',
+        status: 'CLOSED',
+        attachmentPath: null,
+        organizationId: 1,
+        requesterId: 4,
+        technicianId: 2,
+        equipmentId: 1,
+        sectorId: 5,
+        triageAnswers: { restarted: false, cables_checked: true, powered_on: true, has_error_message: true, affects_others: true },
+        createdAt: daysAgoIso(58),
+        closedAt: daysAgoIso(57),
+        firstResponseAt: daysAgoIso(58),
+        slaDueAt: daysAgoIso(57),
+        maintenanceCost: 680.0,
+      },
+      {
+        id: 7,
+        protocol: 'TC-0430',
+        title: 'Substituição de injetor PoE do ponto de acesso',
+        description: 'Oscilação de sinal Wi-Fi no setor Administrativo.',
+        category: 'Rede / Internet',
+        shift: 'Comercial',
+        urgency: 'MEDIUM',
+        status: 'CLOSED',
+        attachmentPath: null,
+        organizationId: 1,
+        requesterId: 4,
+        technicianId: 2,
+        equipmentId: 5,
+        sectorId: 3,
+        triageAnswers: { restarted: true, cables_checked: true, powered_on: true, has_error_message: false, affects_others: true },
+        createdAt: daysAgoIso(95),
+        closedAt: daysAgoIso(94),
+        firstResponseAt: daysAgoIso(95),
+        slaDueAt: daysAgoIso(94),
+        maintenanceCost: 310.0,
+      },
+      {
+        id: 8,
+        protocol: 'TC-0418',
+        title: 'Ajuste de brilho e cabo DisplayPort',
+        description: 'Conector frouxo causando intermitência no monitor do laboratório.',
+        category: 'Hardware',
+        shift: '1º Turno',
+        urgency: 'LOW',
+        status: 'CLOSED',
+        attachmentPath: null,
+        organizationId: 1,
+        requesterId: 1,
+        technicianId: 2,
+        equipmentId: 4,
+        sectorId: 4,
+        triageAnswers: { restarted: false, cables_checked: true, powered_on: true, has_error_message: false, affects_others: false },
+        createdAt: daysAgoIso(150),
+        closedAt: daysAgoIso(149),
+        firstResponseAt: daysAgoIso(150),
+        slaDueAt: daysAgoIso(148),
+        maintenanceCost: null,
+      },
+      {
+        id: 9,
+        protocol: 'TC-0395',
+        title: 'Manutenção preventiva e troca de SSD RAID',
+        description: 'Substituição programada de disco degradado no servidor.',
+        category: 'Hardware',
+        shift: 'Comercial',
+        urgency: 'HIGH',
+        status: 'CLOSED',
+        attachmentPath: null,
+        organizationId: 1,
+        requesterId: 4,
+        technicianId: 2,
+        equipmentId: 1,
+        sectorId: 5,
+        triageAnswers: { restarted: false, cables_checked: true, powered_on: true, has_error_message: true, affects_others: false },
+        createdAt: daysAgoIso(390),
+        closedAt: daysAgoIso(389),
+        firstResponseAt: daysAgoIso(390),
+        slaDueAt: daysAgoIso(389),
+        maintenanceCost: 540.0,
       },
     ],
     logs: [
@@ -702,7 +937,6 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const visible = db.tickets.filter((t) => {
       if (t.organizationId !== user.organizationId) return false;
       if (user.role === 'USER') return t.requesterId === user.id;
-      if (user.role === 'SUPERVISOR' && user.sectorId) return t.sectorId === user.sectorId;
       return true;
     });
 
@@ -752,6 +986,21 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
       return jsonResponse({ error: 'Preencha título e descrição detalhada.' }, 400);
     }
 
+    if (equipmentId) {
+      const validEquipment = db.equipments.find(
+        (e) => e.id === equipmentId && e.organizationId === user.organizationId
+      );
+      if (!validEquipment) {
+        return jsonResponse({ error: 'Equipamento inválido para esta organização.' }, 400);
+      }
+      if (validEquipment.status === 'RETIRED') {
+        return jsonResponse(
+          { error: 'Este equipamento está desativado e não pode receber novos chamados.' },
+          400
+        );
+      }
+    }
+
     const orgTickets = db.tickets.filter((t) => t.organizationId === user.organizationId);
     let maxNum = 482;
     for (const row of orgTickets) {
@@ -782,6 +1031,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
       closedAt: null,
       firstResponseAt: null,
       slaDueAt: computeSlaDueAt(urgency, createdAt).toISOString(),
+      maintenanceCost: null,
     };
     db.tickets.push(ticket);
 
@@ -862,31 +1112,54 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const t = db.tickets.find((x) => x.id === id && x.organizationId === user.organizationId);
     if (!t) return jsonResponse({ error: 'Chamado não encontrado.' }, 404);
 
-    const isTechOrAdmin = user.role === 'TECH' || user.role === 'ADMIN';
+    const canManageStatus = ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role);
     const nextStatus = String(body.status) as DemoTicket['status'];
     const isRequesterCanceling =
       user.role === 'USER' && t.requesterId === user.id && t.status === 'OPEN' && nextStatus === 'CANCELED';
 
-    if (!isTechOrAdmin && !isRequesterCanceling) {
+    if (!canManageStatus && !isRequesterCanceling) {
       return jsonResponse({ error: 'Sem permissão para alterar o status deste chamado.' }, 403);
+    }
+
+    let resolvedCost: number | null | undefined;
+    if (canManageStatus && nextStatus === 'CLOSED' && body.maintenanceCost !== undefined) {
+      if (body.maintenanceCost === null) {
+        resolvedCost = null;
+      } else if (typeof body.maintenanceCost === 'number' && Number.isFinite(body.maintenanceCost)) {
+        if (body.maintenanceCost < 0 || body.maintenanceCost > 10_000_000) {
+          return jsonResponse({ error: 'Custo de manutenção inválido.' }, 400);
+        }
+        resolvedCost = roundCurrency(body.maintenanceCost);
+      } else {
+        return jsonResponse({ error: 'Custo de manutenção inválido.' }, 400);
+      }
     }
 
     const oldStatus = t.status;
     t.status = nextStatus;
-    if (isTechOrAdmin) {
+    if (canManageStatus) {
       t.technicianId = user.id;
       if (!t.firstResponseAt) t.firstResponseAt = new Date().toISOString();
     }
     t.closedAt = nextStatus === 'CLOSED' || nextStatus === 'CANCELED' ? new Date().toISOString() : null;
+    if (resolvedCost !== undefined) {
+      t.maintenanceCost = resolvedCost;
+    }
 
-    const note = String(body.note ?? '').trim() || `Status alterado de ${oldStatus} para ${nextStatus}.`;
+    const baseNote =
+      String(body.note ?? '').trim() || `Status alterado de ${oldStatus} para ${nextStatus}.`;
+    const fullNote =
+      resolvedCost !== undefined && resolvedCost !== null
+        ? `${baseNote} (Custo de manutenção: ${formatBrl(resolvedCost)})`
+        : baseNote;
+
     db.logs.push({
       id: db.nextId++,
       ticketId: t.id,
       authorId: user.id,
       oldStatus,
       newStatus: nextStatus,
-      note,
+      note: fullNote,
       createdAt: new Date().toISOString(),
     });
     saveDb(db);
@@ -900,7 +1173,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const id = Number(ticketNoteMatch[1]);
     const t = db.tickets.find((x) => x.id === id && x.organizationId === user.organizationId);
     if (!t) return jsonResponse({ error: 'Chamado não encontrado.' }, 404);
-    if ((user.role === 'TECH' || user.role === 'ADMIN') && !t.firstResponseAt) {
+    if (['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role) && !t.firstResponseAt) {
       t.firstResponseAt = new Date().toISOString();
     }
 
@@ -923,10 +1196,28 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const id = Number(ticketChatMatch[1]);
     const t = db.tickets.find((x) => x.id === id && x.organizationId === user.organizationId);
     if (!t) return jsonResponse({ error: 'Chamado não encontrado.' }, 404);
-    if (t.urgency !== 'CRITICAL') {
-      return jsonResponse({ error: 'O Chat Emergencial é exclusivo para chamados críticos.' }, 400);
+    if (user.role === 'USER' && t.requesterId !== user.id) {
+      return jsonResponse({ error: 'Acesso negado.' }, 403);
     }
-    if ((user.role === 'TECH' || user.role === 'ADMIN') && !t.firstResponseAt) {
+    if (!CHAT_ELIGIBLE_URGENCIES.has(t.urgency)) {
+      return jsonResponse(
+        {
+          error:
+            'O Chat Emergencial está disponível apenas para chamados com urgência acima de Baixa (Média, Alta ou Crítica).',
+        },
+        400
+      );
+    }
+
+    const existingMsgs = db.chatMessages.filter((m) => m.ticketId === t.id);
+    if (user.role === 'USER' && t.urgency !== 'CRITICAL' && existingMsgs.length === 0) {
+      return jsonResponse(
+        { error: 'Em chamados de urgência Média ou Alta, o chat emergencial deve ser iniciado pela equipe de TI.' },
+        403
+      );
+    }
+
+    if (['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role) && !t.firstResponseAt) {
       t.firstResponseAt = new Date().toISOString();
     }
 
@@ -958,7 +1249,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'POST' && path === '/sectors') {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const name = String(body.name ?? '').trim();
     if (name.length < 2) return jsonResponse({ error: 'Informe o nome do setor.' }, 400);
     if (db.sectors.some((s) => s.organizationId === user.organizationId && s.name.toLowerCase() === name.toLowerCase())) {
@@ -983,7 +1276,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   const sectorDelMatch = /^\/sectors\/(\d+)$/.exec(path);
   if (method === 'DELETE' && sectorDelMatch) {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const id = Number(sectorDelMatch[1]);
     const idx = db.sectors.findIndex((s) => s.id === id && s.organizationId === user.organizationId);
     if (idx === -1) return jsonResponse({ error: 'Setor não encontrado.' }, 404);
@@ -1012,6 +1307,27 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   if (method === 'GET' && path === '/equipments') {
     const q = (url.searchParams.get('q') ?? '').trim().toLowerCase();
+    const canManageEquipments = user.role === 'SUPERVISOR' || user.role === 'ADMIN';
+
+    if (!canManageEquipments) {
+      const basic = db.equipments
+        .filter((eq) => eq.organizationId === user.organizationId && eq.status !== 'RETIRED')
+        .sort((a, b) => a.assetCode.localeCompare(b.assetCode))
+        .map((eq) => ({
+          id: eq.id,
+          assetCode: eq.assetCode,
+          type: eq.type,
+          model: eq.model,
+          status: eq.status,
+          sectorId: eq.sectorId,
+          sector: db.sectors.find((s) => s.id === eq.sectorId) ?? { id: eq.sectorId, name: 'Geral' },
+        }));
+      if (!q) return jsonResponse(basic);
+      return jsonResponse(
+        basic.filter((eq) => `${eq.assetCode} ${eq.type} ${eq.model} ${eq.sector.name}`.toLowerCase().includes(q))
+      );
+    }
+
     const org = db.organizations.find((o) => o.id === user.organizationId);
     const threshold = org?.preventiveThreshold ?? 5;
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
@@ -1023,12 +1339,18 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
         const sector = db.sectors.find((s) => s.id === eq.sectorId) ?? { id: eq.sectorId, name: 'Geral' };
         const eqTickets = db.tickets.filter((t) => t.equipmentId === eq.id);
         const ticketsLast30d = eqTickets.filter((t) => new Date(t.createdAt).getTime() >= thirtyDaysAgo).length;
+        const priced = eqTickets.filter((t) => t.status !== 'CANCELED' && isPricedCost(t.maintenanceCost));
+        const totalMaintenanceCost = roundCurrency(
+          priced.reduce((sum, t) => sum + (t.maintenanceCost as number), 0)
+        );
         return {
           ...eq,
           sector,
           totalTickets: eqTickets.length,
           ticketsLast30d,
           needsPreventive: ticketsLast30d >= threshold,
+          totalMaintenanceCost,
+          pricedTicketsCount: priced.length,
         };
       });
 
@@ -1040,6 +1362,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   const eqHistoryMatch = /^\/equipments\/(\d+)\/history$/.exec(path);
   if (method === 'GET' && eqHistoryMatch) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const id = Number(eqHistoryMatch[1]);
     const eq = db.equipments.find((e) => e.id === id && e.organizationId === user.organizationId);
     if (!eq) return jsonResponse({ error: 'Equipamento não encontrado.' }, 404);
@@ -1047,25 +1372,33 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const threshold = org?.preventiveThreshold ?? 5;
     const sector = db.sectors.find((s) => s.id === eq.sectorId) ?? { name: 'Geral' };
     const thirtyDaysAgo = Date.now() - 30 * 24 * 60 * 60 * 1000;
-    const eqTickets = db.tickets
+    const rawEqTickets = db.tickets
       .filter((t) => t.equipmentId === eq.id)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .map((t) => ({
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
+    const eqTickets = rawEqTickets.map((t) => {
+      const tech = t.technicianId ? db.users.find((u) => u.id === t.technicianId) : null;
+      return {
         ...t,
         requester: { name: db.users.find((u) => u.id === t.requesterId)?.name ?? 'Colaborador' },
-      }));
+        technician: tech ? { id: tech.id, name: tech.name } : null,
+      };
+    });
     const ticketsLast30d = eqTickets.filter((t) => new Date(t.createdAt).getTime() >= thirtyDaysAgo).length;
+    const costSummary = buildDemoEquipmentCostBreakdown(rawEqTickets);
+
     return jsonResponse({
       ...eq,
       sector,
       ticketsLast30d,
       needsPreventive: ticketsLast30d >= threshold,
+      costSummary,
       tickets: eqTickets,
     });
   }
 
   if (method === 'POST' && path === '/equipments') {
-    if (!['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role)) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
     }
     const assetCode = String(body.assetCode ?? '').trim().toUpperCase();
@@ -1088,13 +1421,35 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
       sectorId,
     };
     db.equipments.push(eq);
-    saveDb(db);
     const sector = db.sectors.find((s) => s.id === sectorId) ?? { id: sectorId, name: 'Geral' };
-    return jsonResponse({ ...eq, sector, totalTickets: 0, ticketsLast30d: 0, needsPreventive: false }, 201);
+    db.auditLogs.unshift({
+      id: db.nextId++,
+      organizationId: user.organizationId,
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'EQUIPMENT_CREATED',
+      targetType: 'Equipment',
+      targetId: String(eq.id),
+      details: `Equipamento ${eq.assetCode} (${eq.type} · ${eq.model}) cadastrado no setor ${sector.name}.`,
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    return jsonResponse(
+      {
+        ...eq,
+        sector,
+        totalTickets: 0,
+        ticketsLast30d: 0,
+        needsPreventive: false,
+        totalMaintenanceCost: 0,
+        pricedTicketsCount: 0,
+      },
+      201
+    );
   }
 
   if (method === 'POST' && path === '/equipments/import') {
-    if (!['TECH', 'ADMIN'].includes(user.role)) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
     }
     const items = (body.items as Array<{ assetCode: string; type: string; model: string; sectorName: string }>) ?? [];
@@ -1141,9 +1496,51 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     return jsonResponse({ created, skipped, errors: [] }, 201);
   }
 
+  const eqPatchMatch = /^\/equipments\/(\d+)$/.exec(path);
+  if (method === 'PATCH' && eqPatchMatch) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
+    const id = Number(eqPatchMatch[1]);
+    const eq = db.equipments.find((e) => e.id === id && e.organizationId === user.organizationId);
+    if (!eq) return jsonResponse({ error: 'Equipamento não encontrado.' }, 404);
+
+    if (typeof body.status === 'string') {
+      if (!['ACTIVE', 'MAINTENANCE', 'RETIRED'].includes(body.status)) {
+        return jsonResponse({ error: 'Status de equipamento inválido.' }, 400);
+      }
+      eq.status = body.status as DemoEquipment['status'];
+    }
+    if (body.sectorId !== undefined) {
+      const validSector = db.sectors.find(
+        (s) => s.id === Number(body.sectorId) && s.organizationId === user.organizationId
+      );
+      if (!validSector) return jsonResponse({ error: 'Setor inválido.' }, 400);
+      eq.sectorId = validSector.id;
+    }
+    if (typeof body.model === 'string' && body.model.trim().length >= 2) {
+      eq.model = body.model.trim();
+    }
+
+    const sector = db.sectors.find((s) => s.id === eq.sectorId) ?? { id: eq.sectorId, name: 'Geral' };
+    db.auditLogs.unshift({
+      id: db.nextId++,
+      organizationId: user.organizationId,
+      actorId: user.id,
+      actorEmail: user.email,
+      action: 'EQUIPMENT_UPDATED',
+      targetType: 'Equipment',
+      targetId: String(eq.id),
+      details: `Equipamento ${eq.assetCode} atualizado (status=${eq.status}, setor=${sector.name}).`,
+      createdAt: new Date().toISOString(),
+    });
+    saveDb(db);
+    return jsonResponse({ ...eq, sector });
+  }
+
   // Reports & Alerts
   if (method === 'GET' && path === '/reports/summary') {
-    if (!['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role)) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
     }
     const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 365);
@@ -1168,6 +1565,10 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     let atRisk = 0;
     let onTrack = 0;
 
+    let totalCost = 0;
+    let pricedCount = 0;
+    let uninformedCount = 0;
+
     for (const t of tickets) {
       if (t.status === 'CLOSED') {
         closed++;
@@ -1179,6 +1580,15 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
         canceled++;
       } else {
         pending++;
+      }
+
+      if (t.status !== 'CANCELED') {
+        if (isPricedCost(t.maintenanceCost)) {
+          totalCost += t.maintenanceCost;
+          pricedCount += 1;
+        } else if (t.status === 'CLOSED') {
+          uninformedCount += 1;
+        }
       }
 
       const sla = computeSlaState(t);
@@ -1221,6 +1631,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     const retentionRate = totalTriages > 0 ? Math.round((resolvedAtTriage / totalTriages) * 100) : 0;
     const totalSla = met + breached + atRisk + onTrack;
     const complianceRate = totalSla > 0 ? Math.round(((totalSla - breached) / totalSla) * 100) : 100;
+    const roundedTotalCost = roundCurrency(totalCost);
 
     const preventiveAlerts = db.alerts
       .filter((a) => a.organizationId === user.organizationId)
@@ -1238,6 +1649,12 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
       avgResolutionFormatted: formatDuration(avgResolutionMinutes),
       triageStats: { resolvedAtTriage, totalTriages, retentionRate },
       slaStats: { met, breached, atRisk, onTrack, complianceRate },
+      costStats: {
+        totalCost: roundedTotalCost,
+        averageCost: pricedCount > 0 ? roundCurrency(roundedTotalCost / pricedCount) : null,
+        pricedCount,
+        uninformedCount,
+      },
       bySector: Array.from(sectorMap.entries()).map(([name, count]) => ({ name, count })).sort((a, b) => b.count - a.count),
       byUrgency: [
         { level: 'CRITICAL', label: 'Crítica', count: urgMap.CRITICAL },
@@ -1252,8 +1669,205 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     });
   }
 
+  if (method === 'GET' && path === '/reports/costs') {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
+
+    const daysParam = url.searchParams.get('days');
+    let days: number | null = 30;
+    if (daysParam === 'all' || daysParam === '0') {
+      days = null;
+    } else if (daysParam !== null) {
+      const parsedDays = Number(daysParam);
+      days = Number.isFinite(parsedDays) && parsedDays > 0 ? Math.min(parsedDays, 3650) : 30;
+    }
+
+    const startDate = url.searchParams.get('startDate')?.trim() || null;
+    const endDate = url.searchParams.get('endDate')?.trim() || null;
+    const sectorParam = url.searchParams.get('sectorId');
+    const sectorId = sectorParam && Number.isInteger(Number(sectorParam)) ? Number(sectorParam) : null;
+    const urgencyParam = url.searchParams.get('urgency');
+    const urgency =
+      urgencyParam && ['NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(urgencyParam)
+        ? urgencyParam
+        : null;
+
+    let startMs: number | null = null;
+    let endMs: number | null = null;
+    if (startDate || endDate) {
+      if (startDate) {
+        const parsed = Date.parse(`${startDate}T00:00:00.000Z`);
+        if (Number.isFinite(parsed)) startMs = parsed;
+      }
+      if (endDate) {
+        const parsed = Date.parse(`${endDate}T23:59:59.999Z`);
+        if (Number.isFinite(parsed)) endMs = parsed;
+      }
+    } else if (days && days > 0) {
+      startMs = Date.now() - days * 24 * 60 * 60 * 1000;
+    }
+
+    const orgTickets = db.tickets.filter(
+      (t) => t.organizationId === user.organizationId && t.status !== 'CANCELED'
+    );
+    const dimensionFiltered = orgTickets.filter((t) => {
+      if (sectorId && t.sectorId !== sectorId) return false;
+      if (urgency && t.urgency !== urgency) return false;
+      return true;
+    });
+    const periodFiltered = dimensionFiltered.filter((t) => {
+      const ms = getTicketCostDate(t).getTime();
+      if (startMs !== null && ms < startMs) return false;
+      if (endMs !== null && ms > endMs) return false;
+      return true;
+    });
+
+    const pricedTickets = periodFiltered.filter((t) => isPricedCost(t.maintenanceCost));
+    const uninformedTicketsCount = periodFiltered.filter(
+      (t) => t.status === 'CLOSED' && !isPricedCost(t.maintenanceCost)
+    ).length;
+
+    const totalCost = roundCurrency(
+      pricedTickets.reduce((sum, t) => sum + (t.maintenanceCost as number), 0)
+    );
+    const pricedTicketsCount = pricedTickets.length;
+    const averageCost =
+      pricedTicketsCount > 0 ? roundCurrency(totalCost / pricedTicketsCount) : null;
+
+    const sectorAgg = new Map<number, { sectorId: number; name: string; totalCost: number; count: number }>();
+    const urgencyAgg = new Map<string, { totalCost: number; count: number }>();
+    const periodTopEqAgg = new Map<string, { assetCode: string; model: string; totalCost: number; count: number }>();
+
+    for (const t of pricedTickets) {
+      const cost = t.maintenanceCost as number;
+      const secName = db.sectors.find((s) => s.id === t.sectorId)?.name ?? 'Geral';
+      const secCur = sectorAgg.get(t.sectorId) ?? {
+        sectorId: t.sectorId,
+        name: secName,
+        totalCost: 0,
+        count: 0,
+      };
+      secCur.totalCost = roundCurrency(secCur.totalCost + cost);
+      secCur.count += 1;
+      sectorAgg.set(t.sectorId, secCur);
+
+      const urgCur = urgencyAgg.get(t.urgency) ?? { totalCost: 0, count: 0 };
+      urgCur.totalCost = roundCurrency(urgCur.totalCost + cost);
+      urgCur.count += 1;
+      urgencyAgg.set(t.urgency, urgCur);
+
+      if (t.equipmentId) {
+        const eq = db.equipments.find((e) => e.id === t.equipmentId);
+        if (eq) {
+          const eqCur = periodTopEqAgg.get(eq.assetCode) ?? {
+            assetCode: eq.assetCode,
+            model: `${eq.type} · ${eq.model}`,
+            totalCost: 0,
+            count: 0,
+          };
+          eqCur.totalCost = roundCurrency(eqCur.totalCost + cost);
+          eqCur.count += 1;
+          periodTopEqAgg.set(eq.assetCode, eqCur);
+        }
+      }
+    }
+
+    const bySector = Array.from(sectorAgg.values())
+      .map((s) => ({ ...s, avgCost: roundCurrency(s.totalCost / s.count) }))
+      .sort((a, b) => b.totalCost - a.totalCost);
+
+    const byUrgency = URGENCY_LABELS_LIST.map(({ level, label }) => {
+      const agg = urgencyAgg.get(level);
+      const count = agg?.count ?? 0;
+      const sum = agg?.totalCost ?? 0;
+      return {
+        level,
+        label,
+        totalCost: sum,
+        count,
+        avgCost: count > 0 ? roundCurrency(sum / count) : null,
+      };
+    });
+
+    const timeline = groupTicketsCostByPeriod(
+      pricedTickets.map((t) => ({
+        maintenanceCost: t.maintenanceCost as number,
+        refDate: getTicketCostDate(t),
+      }))
+    );
+
+    const topEquipment =
+      Array.from(periodTopEqAgg.values()).sort((a, b) => b.totalCost - a.totalCost)[0] ?? null;
+
+    const equipmentsCatalog = db.equipments
+      .filter((eq) => eq.organizationId === user.organizationId && (!sectorId || eq.sectorId === sectorId))
+      .map((eq) => {
+        const secName = db.sectors.find((s) => s.id === eq.sectorId)?.name ?? 'Geral';
+        const eqTickets = dimensionFiltered.filter((t) => t.equipmentId === eq.id);
+        const breakdown = buildDemoEquipmentCostBreakdown(eqTickets);
+        return {
+          id: eq.id,
+          assetCode: eq.assetCode,
+          type: eq.type,
+          model: eq.model,
+          status: eq.status,
+          sectorId: eq.sectorId,
+          sectorName: secName,
+          totalCost: breakdown.totalCost,
+          pricedCount: breakdown.pricedCount,
+          uninformedCount: breakdown.uninformedCount,
+          avgCost: breakdown.averageCost,
+          monthly: breakdown.monthly,
+          annual: breakdown.annual,
+        };
+      })
+      .sort((a, b) => b.totalCost - a.totalCost || a.assetCode.localeCompare(b.assetCode));
+
+    const records = pricedTickets
+      .map((t) => {
+        const secName = db.sectors.find((s) => s.id === t.sectorId)?.name ?? 'Geral';
+        const eq = t.equipmentId ? db.equipments.find((e) => e.id === t.equipmentId) : null;
+        const tech = t.technicianId ? db.users.find((u) => u.id === t.technicianId) : null;
+        return {
+          id: t.id,
+          protocol: t.protocol,
+          title: t.title,
+          urgency: t.urgency,
+          status: t.status,
+          maintenanceCost: t.maintenanceCost as number,
+          date: getTicketCostDate(t).toISOString(),
+          sectorId: t.sectorId,
+          sectorName: secName,
+          equipmentId: t.equipmentId,
+          equipmentAssetCode: eq?.assetCode ?? null,
+          equipmentModel: eq?.model ?? null,
+          technicianName: tech?.name ?? null,
+        };
+      })
+      .sort((a, b) => b.date.localeCompare(a.date));
+
+    return jsonResponse({
+      filters: { days, startDate, endDate, sectorId, urgency },
+      totalCost,
+      averageCost,
+      pricedTicketsCount,
+      uninformedTicketsCount,
+      topEquipment,
+      bySector,
+      byUrgency,
+      timelineMonthly: timeline.monthly,
+      timelineAnnual: timeline.annual,
+      equipmentsCatalog,
+      records,
+    });
+  }
+
   const alertPatchMatch = /^\/alerts\/(\d+)$/.exec(path);
   if (method === 'PATCH' && alertPatchMatch) {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const id = Number(alertPatchMatch[1]);
     const alert = db.alerts.find((a) => a.id === id && a.organizationId === user.organizationId);
     if (!alert) return jsonResponse({ error: 'Alerta não encontrado.' }, 404);
@@ -1263,6 +1877,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'GET' && path === '/reports/export.csv') {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const days = Math.min(Math.max(Number(url.searchParams.get('days')) || 30, 1), 365);
     const sinceMs = Date.now() - days * 24 * 60 * 60 * 1000;
     const tickets = db.tickets.filter(
@@ -1281,13 +1898,29 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
     });
     saveDb(db);
 
-    const header = 'Protocolo,Data Abertura,Titulo,Setor,Turno,Equipamento,Categoria,Urgencia,Status,SLA Status,Solicitante,Tecnico';
+    const header =
+      'Protocolo,Data Abertura,Titulo,Setor,Turno,Equipamento,Categoria,Urgencia,Status,SLA Status,Solicitante,Tecnico,Custo Manutencao (R$)';
     const rows = tickets.map((t) => {
       const sec = db.sectors.find((s) => s.id === t.sectorId)?.name ?? '';
       const eq = db.equipments.find((e) => e.id === t.equipmentId)?.assetCode ?? '';
       const req = db.users.find((u) => u.id === t.requesterId)?.name ?? '';
       const tech = t.technicianId ? db.users.find((u) => u.id === t.technicianId)?.name ?? '' : '';
-      return [t.protocol, t.createdAt, t.title, sec, t.shift, eq, t.category, t.urgency, t.status, computeSlaState(t).status, req, tech]
+      const costStr = isPricedCost(t.maintenanceCost) ? t.maintenanceCost.toFixed(2) : '';
+      return [
+        t.protocol,
+        t.createdAt,
+        t.title,
+        sec,
+        t.shift,
+        eq,
+        t.category,
+        t.urgency,
+        t.status,
+        computeSlaState(t).status,
+        req,
+        tech,
+        costStr,
+      ]
         .map((v) => `"${String(v).replace(/"/g, '""')}"`)
         .join(',');
     });
@@ -1304,7 +1937,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'POST' && path === '/knowledge') {
-    if (user.role !== 'TECH' && user.role !== 'ADMIN') {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
     }
     const art: DemoArticle = {
@@ -1324,7 +1957,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   const kbDelMatch = /^\/knowledge\/(\d+)$/.exec(path);
   if (method === 'DELETE' && kbDelMatch) {
-    if (user.role !== 'TECH' && user.role !== 'ADMIN') {
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
       return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
     }
     const id = Number(kbDelMatch[1]);
@@ -1335,7 +1968,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   // Admin Users, Org & Audit
   if (method === 'GET' && path === '/users') {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const list = db.users
       .filter((u) => u.organizationId === user.organizationId)
       .map((u) => ({
@@ -1356,7 +1991,13 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'POST' && path === '/users') {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
+    const nextRole = String(body.role ?? 'USER') as DemoUser['role'];
+    if (user.role === 'SUPERVISOR' && nextRole === 'ADMIN') {
+      return jsonResponse({ error: 'Supervisores não podem criar contas de Gestor/Admin.' }, 403);
+    }
     const email = String(body.email ?? '').toLowerCase().trim();
     if (db.users.some((u) => u.email === email)) {
       return jsonResponse({ error: 'Já existe um usuário com este e-mail.' }, 409);
@@ -1366,7 +2007,7 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
       name: String(body.name ?? '').trim(),
       email,
       password: String(body.password ?? '123456'),
-      role: String(body.role ?? 'USER') as DemoUser['role'],
+      role: nextRole,
       shift: String(body.shift ?? '1º Turno'),
       active: true,
       organizationId: user.organizationId,
@@ -1390,12 +2031,17 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   const userPatchMatch = /^\/users\/(\d+)$/.exec(path);
   if (method === 'PATCH' && userPatchMatch) {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const id = Number(userPatchMatch[1]);
     const target = db.users.find((u) => u.id === id && u.organizationId === user.organizationId);
     if (!target) return jsonResponse({ error: 'Usuário não encontrado.' }, 404);
-    if (id === user.id && (body.active === false || (body.role && body.role !== 'ADMIN'))) {
-      return jsonResponse({ error: 'Você não pode desativar ou rebaixar a própria conta.' }, 400);
+    if (user.role === 'SUPERVISOR' && (target.role === 'ADMIN' || body.role === 'ADMIN')) {
+      return jsonResponse({ error: 'Supervisores não podem modificar ou promover contas de Gestor/Admin.' }, 403);
+    }
+    if (id === user.id && (body.active === false || (body.role && body.role !== user.role))) {
+      return jsonResponse({ error: 'Você não pode desativar ou alterar o perfil da própria conta.' }, 400);
     }
     if (typeof body.role === 'string') target.role = body.role as DemoUser['role'];
     if (typeof body.active === 'boolean') target.active = body.active;
@@ -1416,11 +2062,16 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
 
   const userAnonMatch = /^\/users\/(\d+)\/anonymize$/.exec(path);
   if (method === 'POST' && userAnonMatch) {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const id = Number(userAnonMatch[1]);
     if (id === user.id) return jsonResponse({ error: 'Você não pode anonimizar a própria conta.' }, 400);
     const target = db.users.find((u) => u.id === id && u.organizationId === user.organizationId);
     if (!target) return jsonResponse({ error: 'Usuário não encontrado.' }, 404);
+    if (user.role === 'SUPERVISOR' && target.role === 'ADMIN') {
+      return jsonResponse({ error: 'Supervisores não podem anonimizar contas de Gestor/Admin.' }, 403);
+    }
     target.name = `Usuário Anonimizado #${id}`;
     target.email = `anon-${id}-${Date.now()}@anonymized.local`;
     target.password = Math.random().toString(36);
@@ -1446,7 +2097,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'PATCH' && path === '/organization') {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     const org = db.organizations.find((o) => o.id === user.organizationId);
     if (!org) return jsonResponse({ error: 'Não encontrada.' }, 404);
     if (typeof body.name === 'string' && body.name.trim()) org.name = body.name.trim();
@@ -1469,7 +2122,9 @@ async function handleDemoRequest(pathWithQuery: string, init?: RequestInit): Pro
   }
 
   if (method === 'GET' && path === '/audit-logs') {
-    if (user.role !== 'ADMIN') return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    if (!['SUPERVISOR', 'ADMIN'].includes(user.role)) {
+      return jsonResponse({ error: 'Permissão insuficiente.' }, 403);
+    }
     return jsonResponse(db.auditLogs.filter((l) => l.organizationId === user.organizationId).slice(0, 50));
   }
 

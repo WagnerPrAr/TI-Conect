@@ -11,13 +11,12 @@ function canReceiveEvent(
     return false;
   }
 
-  if (user.role === 'ADMIN' || user.role === 'TECH') {
+  if (user.role === 'ADMIN' || user.role === 'SUPERVISOR') {
     return true;
   }
 
-  if (user.role === 'SUPERVISOR') {
-    if (event.type === 'alert:created') return true;
-    return 'sectorId' in event && event.sectorId === user.sectorId;
+  if (user.role === 'TECH') {
+    return event.type !== 'alert:created';
   }
 
   // USER: apenas eventos dos próprios chamados

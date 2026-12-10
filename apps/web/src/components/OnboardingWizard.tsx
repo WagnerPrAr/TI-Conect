@@ -1,4 +1,4 @@
-import { useState, type ChangeEvent, type FormEvent } from 'react';
+import { useEffect, useState, type ChangeEvent, type FormEvent } from 'react';
 import { CheckCircle2, FileSpreadsheet, Rocket, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
@@ -56,6 +56,14 @@ export function OnboardingWizard({ onClose, onCompleted }: OnboardingWizardProps
     null
   );
   const [saving, setSaving] = useState(false);
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   async function handleSaveStep1(e: FormEvent) {
     e.preventDefault();
@@ -158,12 +166,16 @@ export function OnboardingWizard({ onClose, onCompleted }: OnboardingWizardProps
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/50 p-0 sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <section
         className="safe-bottom max-h-[90dvh] w-full max-w-xl overflow-y-auto rounded-t-2xl border p-5 sm:rounded-2xl"
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
       >
         <div className="mb-3 flex items-start justify-between gap-3">
           <div className="flex items-center gap-2">

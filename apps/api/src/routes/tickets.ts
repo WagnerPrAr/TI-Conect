@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { authenticate, type AuthUserPayload } from '../middleware/auth.js';
 import { computeSlaDueAt, computeSlaState } from '../lib/sla.js';
 import { emitRealtimeEvent } from '../lib/eventBus.js';
+import { formatBrl, roundCurrency } from '../lib/costs.js';
 
 const URGENCY_WEIGHT: Record<string, number> = {
   CRITICAL: 5,
@@ -12,6 +13,8 @@ const URGENCY_WEIGHT: Record<string, number> = {
   LOW: 2,
   NONE: 1,
 };
+
+const CHAT_ELIGIBLE_URGENCIES = new Set(['MEDIUM', 'HIGH', 'CRITICAL']);
 
 const triageAnswersSchema = z.record(z.string(), z.boolean());
 
@@ -44,6 +47,9 @@ const createTicketSchema = z.object({
 const updateStatusSchema = z.object({
   status: z.enum(['OPEN', 'ANALYZING', 'IN_PROGRESS', 'WAITING_RESOURCE', 'CLOSED', 'CANCELED']),
   note: z.string().trim().max(1000).optional(),
+  maintenanceCost: z
+    .union([z.number().min(0, 'O custo de manutenção não pode ser negativo.').max(10_000_000), z.null()])
+    .optional(),
 });
 
 const createNoteSchema = z.object({
@@ -114,9 +120,7 @@ export async function ticketRoutes(app: FastifyInstance) {
     const where =
       user.role === 'USER'
         ? { organizationId: user.organizationId, requesterId: user.sub }
-        : user.role === 'SUPERVISOR' && user.sectorId
-          ? { organizationId: user.organizationId, sectorId: user.sectorId }
-          : { organizationId: user.organizationId };
+        : { organizationId: user.organizationId };
 
     const tickets = await prisma.ticket.findMany({
       where,
@@ -201,6 +205,11 @@ export async function ticketRoutes(app: FastifyInstance) {
       });
       if (!validEquipment) {
         return reply.status(400).send({ error: 'Equipamento inválido para esta organização.' });
+      }
+      if (validEquipment.status === 'RETIRED') {
+        return reply
+          .status(400)
+          .send({ error: 'Este equipamento está desativado e não pode receber novos chamados.' });
       }
     }
 
@@ -330,36 +339,53 @@ export async function ticketRoutes(app: FastifyInstance) {
       return reply.status(404).send({ error: 'Chamado não encontrado.' });
     }
 
-    const isTechOrAdmin = user.role === 'TECH' || user.role === 'ADMIN';
+    const canManageStatus = ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role);
     const isRequesterCanceling =
       user.role === 'USER' &&
       existing.requesterId === user.sub &&
       existing.status === 'OPEN' &&
       parsed.data.status === 'CANCELED';
 
-    if (!isTechOrAdmin && !isRequesterCanceling) {
+    if (!canManageStatus && !isRequesterCanceling) {
       return reply.status(403).send({ error: 'Sem permissão para alterar o status deste chamado.' });
     }
 
     const isClosing = parsed.data.status === 'CLOSED' || parsed.data.status === 'CANCELED';
+    const hasCostInput =
+      canManageStatus &&
+      parsed.data.status === 'CLOSED' &&
+      parsed.data.maintenanceCost !== undefined;
+    const resolvedCost = hasCostInput
+      ? parsed.data.maintenanceCost === null
+        ? null
+        : roundCurrency(parsed.data.maintenanceCost as number)
+      : undefined;
+
+    const baseNote =
+      parsed.data.note && parsed.data.note.length > 0
+        ? parsed.data.note
+        : `Status alterado de ${existing.status} para ${parsed.data.status}.`;
+
+    const fullNote =
+      resolvedCost !== undefined && resolvedCost !== null
+        ? `${baseNote} (Custo de manutenção: ${formatBrl(resolvedCost)})`
+        : baseNote;
 
     await prisma.ticket.update({
       where: { id },
       data: {
         status: parsed.data.status,
-        technicianId: isTechOrAdmin ? user.sub : existing.technicianId,
+        technicianId: canManageStatus ? user.sub : existing.technicianId,
         firstResponseAt:
-          isTechOrAdmin && !existing.firstResponseAt ? new Date() : existing.firstResponseAt,
+          canManageStatus && !existing.firstResponseAt ? new Date() : existing.firstResponseAt,
         closedAt: isClosing ? new Date() : null,
+        ...(resolvedCost !== undefined ? { maintenanceCost: resolvedCost } : {}),
         logs: {
           create: {
             authorId: user.sub,
             oldStatus: existing.status,
             newStatus: parsed.data.status,
-            note:
-              parsed.data.note && parsed.data.note.length > 0
-                ? parsed.data.note
-                : `Status alterado de ${existing.status} para ${parsed.data.status}.`,
+            note: fullNote,
           },
         },
       },
@@ -394,7 +420,10 @@ export async function ticketRoutes(app: FastifyInstance) {
     if (check.error === 404) return reply.status(404).send({ error: 'Chamado não encontrado.' });
     if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
 
-    if ((user.role === 'TECH' || user.role === 'ADMIN') && !check.ticket!.firstResponseAt) {
+    if (
+      ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role) &&
+      !check.ticket!.firstResponseAt
+    ) {
       await prisma.ticket.update({
         where: { id },
         data: { firstResponseAt: new Date() },
@@ -428,13 +457,23 @@ export async function ticketRoutes(app: FastifyInstance) {
     if (check.error === 403) return reply.status(403).send({ error: 'Acesso negado.' });
 
     const ticket = check.ticket!;
-    if (ticket.urgency !== 'CRITICAL') {
-      return reply
-        .status(400)
-        .send({ error: 'O Chat Emergencial é exclusivo para chamados de urgência Crítica.' });
+    if (!CHAT_ELIGIBLE_URGENCIES.has(ticket.urgency)) {
+      return reply.status(400).send({
+        error:
+          'O Chat Emergencial está disponível apenas para chamados com urgência acima de Baixa (Média, Alta ou Crítica).',
+      });
     }
 
-    if ((user.role === 'TECH' || user.role === 'ADMIN') && !ticket.firstResponseAt) {
+    if (user.role === 'USER' && ticket.urgency !== 'CRITICAL' && ticket.chatMessages.length === 0) {
+      return reply.status(403).send({
+        error: 'Em chamados de urgência Média ou Alta, o chat emergencial deve ser iniciado pela equipe de TI.',
+      });
+    }
+
+    if (
+      ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role) &&
+      !ticket.firstResponseAt
+    ) {
       await prisma.ticket.update({
         where: { id },
         data: { firstResponseAt: new Date() },

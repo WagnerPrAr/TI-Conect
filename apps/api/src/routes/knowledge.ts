@@ -34,7 +34,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.post(
     '/knowledge',
-    { preHandler: [requireRoles('TECH', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const parsed = createArticleSchema.safeParse(request.body);
       if (!parsed.success) {
@@ -57,7 +57,7 @@ export async function knowledgeRoutes(app: FastifyInstance) {
 
   app.delete(
     '/knowledge/:id',
-    { preHandler: [requireRoles('TECH', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const id = Number((request.params as { id: string }).id);

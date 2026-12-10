@@ -108,6 +108,7 @@ model Ticket {
   closedAt        DateTime?
   firstResponseAt DateTime?
   slaDueAt        DateTime?
+  maintenanceCost Float?
 
   @@unique([organizationId, protocol])
 }

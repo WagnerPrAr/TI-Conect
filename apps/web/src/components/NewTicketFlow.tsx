@@ -23,6 +23,7 @@ interface EquipmentOption {
   assetCode: string;
   type: string;
   model: string;
+  status?: string;
   sector: { name: string };
 }
 
@@ -124,7 +125,9 @@ export function NewTicketFlow({ onSuccess, onCancel }: NewTicketFlowProps) {
           if (own) setSectorId(String(own.id));
           else if (secData[0]) setSectorId(String(secData[0].id));
         }
-        if (Array.isArray(eqData)) setEquipments(eqData);
+        if (Array.isArray(eqData)) {
+          setEquipments(eqData.filter((eq: EquipmentOption) => eq.status !== 'RETIRED'));
+        }
         if (Array.isArray(faqData)) setArticles(faqData);
       })
       .catch(() => toast.error('Não foi possível carregar setores e equipamentos.'));

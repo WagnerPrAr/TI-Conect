@@ -1,11 +1,19 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Download, SlidersHorizontal } from 'lucide-react';
 import { toast } from 'sonner';
 import { useAuthStore } from '../stores/authStore';
 import { AdminUsersPanel } from './AdminUsersPanel';
 import { KnowledgeBaseView } from './KnowledgeBaseView';
+import { MaintenanceCostPanel } from './MaintenanceCostPanel';
 
-type ReportTab = 'overview' | 'equipments' | 'team' | 'reports' | 'knowledge' | 'admin';
+type ReportTab =
+  | 'overview'
+  | 'costs'
+  | 'equipments'
+  | 'team'
+  | 'reports'
+  | 'knowledge'
+  | 'admin';
 
 interface SummaryData {
   periodDays: number;
@@ -20,6 +28,12 @@ interface SummaryData {
     atRisk: number;
     onTrack: number;
     complianceRate: number;
+  };
+  costStats?: {
+    totalCost: number;
+    averageCost: number | null;
+    pricedCount: number;
+    uninformedCount: number;
   };
   bySector: Array<{ name: string; count: number }>;
   byUrgency: Array<{ level: string; label: string; count: number }>;
@@ -37,6 +51,7 @@ interface SummaryData {
 
 interface WidgetPrefs {
   kpis: boolean;
+  costs: boolean;
   alerts: boolean;
   bySector: boolean;
   byUrgency: boolean;
@@ -48,6 +63,7 @@ const PREFS_KEY = 'ti-conect:manager-widgets';
 
 const DEFAULT_PREFS: WidgetPrefs = {
   kpis: true,
+  costs: true,
   alerts: true,
   bySector: true,
   byUrgency: true,
@@ -62,6 +78,10 @@ const URGENCY_COLORS: Record<string, string> = {
   LOW: 'var(--urg-low)',
   NONE: 'var(--urg-none)',
 };
+
+function formatBrl(value: number): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+}
 
 function loadPrefs(): WidgetPrefs {
   try {
@@ -81,6 +101,27 @@ export function ManagementDashboard() {
 
   const [prefs, setPrefs] = useState<WidgetPrefs>(loadPrefs);
   const [showCustomize, setShowCustomize] = useState(false);
+  const customizeRef = useRef<HTMLDivElement>(null);
+
+  const canManage = Boolean(user && ['SUPERVISOR', 'ADMIN'].includes(user.role));
+
+  useEffect(() => {
+    if (!showCustomize) return;
+    function handleOutside(e: MouseEvent) {
+      if (customizeRef.current && !customizeRef.current.contains(e.target as Node)) {
+        setShowCustomize(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setShowCustomize(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showCustomize]);
 
   function togglePref(key: keyof WidgetPrefs) {
     setPrefs((prev) => {
@@ -91,7 +132,7 @@ export function ManagementDashboard() {
   }
 
   async function loadSummary(selectedDays = days) {
-    if (!token) return;
+    if (!token || !canManage) return;
     setLoading(true);
     try {
       const res = await fetch(`/api/reports/summary?days=${selectedDays}`, {
@@ -108,8 +149,25 @@ export function ManagementDashboard() {
   }
 
   useEffect(() => {
-    loadSummary(days);
-  }, [days, token]);
+    if (canManage) {
+      loadSummary(days);
+    }
+  }, [days, token, canManage]);
+
+  if (!canManage) {
+    return (
+      <section
+        className="rounded-2xl border p-6 text-center text-sm"
+        style={{
+          backgroundColor: 'var(--surface)',
+          borderColor: 'var(--border)',
+          color: 'var(--text-muted)',
+        }}
+      >
+        O painel de gestão é restrito a Supervisores e Gestores.
+      </section>
+    );
+  }
 
   async function handleExportCsv() {
     if (!token) return;
@@ -161,11 +219,11 @@ export function ManagementDashboard() {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Painel Gerencial de TI</h1>
           <p className="text-sm" style={{ color: 'var(--text-muted)' }}>
-            Indicadores personalizáveis, manutenção preventiva e os 8 relatórios gerenciais.
+            Indicadores personalizáveis, gráficos de custos, manutenção preventiva e relatórios.
           </p>
         </div>
 
-        <div className="relative flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={days}
             onChange={(e) => setDays(Number(e.target.value))}
@@ -189,46 +247,49 @@ export function ManagementDashboard() {
             <span>Exportar CSV</span>
           </button>
 
-          <button
-            type="button"
-            onClick={() => setShowCustomize((v) => !v)}
-            className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white transition-transform active:scale-95"
-            style={{ backgroundColor: 'var(--primary)' }}
-          >
-            <SlidersHorizontal className="h-3.5 w-3.5" />
-            <span>Personalizar Painel</span>
-          </button>
-
-          {showCustomize && (
-            <div
-              className="absolute top-11 right-0 z-30 w-64 rounded-2xl border p-3.5 shadow-lg"
-              style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+          <div ref={customizeRef} className="relative">
+            <button
+              type="button"
+              onClick={() => setShowCustomize((v) => !v)}
+              className="inline-flex items-center gap-1.5 rounded-xl px-3 py-2 text-xs font-semibold text-white transition-transform active:scale-95"
+              style={{ backgroundColor: 'var(--primary)' }}
             >
-              <p className="mb-2 text-xs font-bold">Widgets Visíveis</p>
-              <div className="space-y-2 text-xs">
-                {(
-                  [
-                    ['kpis', 'KPIs Principais'],
-                    ['alerts', 'Alertas Preventivos'],
-                    ['bySector', 'Chamados por Setor'],
-                    ['byUrgency', 'Chamados por Urgência'],
-                    ['byEquipment', 'Ranking de Equipamentos'],
-                    ['byTechnician', 'Desempenho por Técnico'],
-                  ] as const
-                ).map(([key, label]) => (
-                  <label key={key} className="flex cursor-pointer items-center gap-2">
-                    <input
-                      type="checkbox"
-                      checked={prefs[key]}
-                      onChange={() => togglePref(key)}
-                      className="h-4 w-4 accent-[var(--primary)]"
-                    />
-                    <span>{label}</span>
-                  </label>
-                ))}
+              <SlidersHorizontal className="h-3.5 w-3.5" />
+              <span>Personalizar Painel</span>
+            </button>
+
+            {showCustomize && (
+              <div
+                className="absolute top-11 right-0 z-30 w-64 rounded-2xl border p-3.5 shadow-lg"
+                style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+              >
+                <p className="mb-2 text-xs font-bold">Widgets Visíveis</p>
+                <div className="space-y-2 text-xs">
+                  {(
+                    [
+                      ['kpis', 'KPIs Principais'],
+                      ['costs', 'Resumo de Custos'],
+                      ['alerts', 'Alertas Preventivos'],
+                      ['bySector', 'Chamados por Setor'],
+                      ['byUrgency', 'Chamados por Urgência'],
+                      ['byEquipment', 'Ranking de Equipamentos'],
+                      ['byTechnician', 'Desempenho por Técnico'],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <label key={key} className="flex cursor-pointer items-center gap-2">
+                      <input
+                        type="checkbox"
+                        checked={prefs[key]}
+                        onChange={() => togglePref(key)}
+                        className="h-4 w-4 accent-[var(--primary)]"
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       </div>
 
@@ -240,11 +301,12 @@ export function ManagementDashboard() {
         {(
           [
             ['overview', 'Visão Geral'],
+            ['costs', 'Custos & Gastos'],
             ['equipments', `Equipamentos & Preventiva (${openAlerts.length})`],
             ['team', 'Equipe & Turnos'],
             ['reports', '8 Relatórios'],
             ['knowledge', 'Base de Conhecimento'],
-            ...(user?.role === 'ADMIN' ? [['admin', 'Usuários & Setores'] as const] : []),
+            ['admin', 'Usuários & Setores'],
           ] as const
         ).map(([id, label]) => {
           const active = tab === id;
@@ -265,10 +327,12 @@ export function ManagementDashboard() {
         })}
       </div>
 
-      {tab === 'admin' && user?.role === 'ADMIN' ? (
+      {tab === 'admin' ? (
         <AdminUsersPanel />
       ) : tab === 'knowledge' ? (
         <KnowledgeBaseView />
+      ) : tab === 'costs' ? (
+        <MaintenanceCostPanel />
       ) : loading || !data ? (
         <p className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
           Consolidando indicadores...
@@ -304,7 +368,7 @@ export function ManagementDashboard() {
               )}
 
               {prefs.kpis && (
-                <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
+                <div className="grid grid-cols-2 gap-3 lg:grid-cols-3">
                   <div
                     className="rounded-2xl border p-4"
                     style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
@@ -371,6 +435,27 @@ export function ManagementDashboard() {
                       Ativos para revisão
                     </span>
                   </div>
+
+                  {prefs.costs && (
+                    <button
+                      type="button"
+                      onClick={() => setTab('costs')}
+                      className="rounded-2xl border p-4 text-left transition-colors"
+                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                    >
+                      <span className="text-xs" style={{ color: 'var(--text-muted)' }}>
+                        Custo de Manutenção ({days}d)
+                      </span>
+                      <div className="mt-1 text-2xl font-bold">
+                        {data.costStats && data.costStats.pricedCount > 0
+                          ? formatBrl(data.costStats.totalCost)
+                          : '—'}
+                      </div>
+                      <span className="text-[11px]" style={{ color: 'var(--primary)' }}>
+                        {data.costStats?.pricedCount ?? 0} com valor · Ver gráficos
+                      </span>
+                    </button>
+                  )}
                 </div>
               )}
 

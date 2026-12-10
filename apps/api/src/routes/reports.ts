@@ -4,6 +4,7 @@ import { prisma } from '../lib/prisma.js';
 import { requireRoles, type AuthUserPayload } from '../middleware/auth.js';
 import { computeSlaState } from '../lib/sla.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { buildCostsReport, isPricedCost, roundCurrency } from '../lib/costs.js';
 
 const updateAlertSchema = z.object({
   status: z.enum(['OPEN', 'ACKNOWLEDGED', 'RESOLVED']),
@@ -28,7 +29,7 @@ function escapeCsv(val: string | number | null | undefined): string {
 export async function reportRoutes(app: FastifyInstance) {
   app.get(
     '/reports/summary',
-    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request) => {
       const user = request.user as AuthUserPayload;
       const query = request.query as { days?: string };
@@ -77,6 +78,10 @@ export async function reportRoutes(app: FastifyInstance) {
       let slaAtRisk = 0;
       let slaOnTrack = 0;
 
+      let totalCost = 0;
+      let pricedCount = 0;
+      let uninformedCount = 0;
+
       for (const t of tickets) {
         if (t.status === 'CLOSED') {
           closed++;
@@ -88,6 +93,15 @@ export async function reportRoutes(app: FastifyInstance) {
           canceled++;
         } else {
           pending++;
+        }
+
+        if (t.status !== 'CANCELED') {
+          if (isPricedCost(t.maintenanceCost)) {
+            totalCost += t.maintenanceCost;
+            pricedCount += 1;
+          } else if (t.status === 'CLOSED') {
+            uninformedCount += 1;
+          }
         }
 
         const sla = computeSlaState(t);
@@ -136,6 +150,8 @@ export async function reportRoutes(app: FastifyInstance) {
           ? Math.round(((totalNonCanceledSla - slaBreached) / totalNonCanceledSla) * 100)
           : 100;
 
+      const roundedTotalCost = roundCurrency(totalCost);
+
       return {
         periodDays: days,
         totalTickets: tickets.length,
@@ -149,6 +165,12 @@ export async function reportRoutes(app: FastifyInstance) {
           atRisk: slaAtRisk,
           onTrack: slaOnTrack,
           complianceRate,
+        },
+        costStats: {
+          totalCost: roundedTotalCost,
+          averageCost: pricedCount > 0 ? roundCurrency(roundedTotalCost / pricedCount) : null,
+          pricedCount,
+          uninformedCount,
         },
         bySector: Array.from(sectorMap.entries())
           .map(([name, count]) => ({ name, count }))
@@ -167,9 +189,93 @@ export async function reportRoutes(app: FastifyInstance) {
     }
   );
 
+  app.get(
+    '/reports/costs',
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
+    async (request) => {
+      const user = request.user as AuthUserPayload;
+      const query = request.query as {
+        days?: string;
+        startDate?: string;
+        endDate?: string;
+        sectorId?: string;
+        urgency?: string;
+      };
+
+      let days: number | null = 30;
+      if (query.days === 'all' || query.days === '0') {
+        days = null;
+      } else if (query.days !== undefined) {
+        const parsedDays = Number(query.days);
+        days = Number.isFinite(parsedDays) && parsedDays > 0 ? Math.min(parsedDays, 3650) : 30;
+      }
+
+      const sectorId =
+        query.sectorId && Number.isInteger(Number(query.sectorId)) ? Number(query.sectorId) : null;
+      const urgency =
+        query.urgency && ['NONE', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'].includes(query.urgency)
+          ? query.urgency
+          : null;
+
+      const [tickets, equipments] = await Promise.all([
+        prisma.ticket.findMany({
+          where: { organizationId: user.organizationId },
+          include: {
+            sector: true,
+            equipment: true,
+            technician: { select: { name: true } },
+          },
+          orderBy: { createdAt: 'desc' },
+        }),
+        prisma.equipment.findMany({
+          where: { organizationId: user.organizationId },
+          include: { sector: true },
+          orderBy: { assetCode: 'asc' },
+        }),
+      ]);
+
+      return buildCostsReport(
+        tickets.map((t) => ({
+          id: t.id,
+          protocol: t.protocol,
+          title: t.title,
+          urgency: t.urgency,
+          status: t.status,
+          maintenanceCost: t.maintenanceCost,
+          createdAt: t.createdAt,
+          closedAt: t.closedAt,
+          sectorId: t.sectorId,
+          sectorName: t.sector.name,
+          equipmentId: t.equipmentId,
+          equipmentAssetCode: t.equipment?.assetCode ?? null,
+          equipmentType: t.equipment?.type ?? null,
+          equipmentModel: t.equipment?.model ?? null,
+          equipmentStatus: t.equipment?.status ?? null,
+          technicianName: t.technician?.name ?? null,
+        })),
+        equipments.map((eq) => ({
+          id: eq.id,
+          assetCode: eq.assetCode,
+          type: eq.type,
+          model: eq.model,
+          status: eq.status,
+          sectorId: eq.sectorId,
+          sectorName: eq.sector.name,
+        })),
+        {
+          days,
+          startDate: query.startDate?.trim() || null,
+          endDate: query.endDate?.trim() || null,
+          sectorId,
+          urgency,
+        }
+      );
+    }
+  );
+
   app.patch(
     '/alerts/:id',
-    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const id = Number((request.params as { id: string }).id);
@@ -199,7 +305,7 @@ export async function reportRoutes(app: FastifyInstance) {
 
   app.get(
     '/reports/export.csv',
-    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const query = request.query as { days?: string };
@@ -239,6 +345,7 @@ export async function reportRoutes(app: FastifyInstance) {
         'SLA Status',
         'Solicitante',
         'Tecnico',
+        'Custo Manutencao (R$)',
       ].join(',');
 
       const rows = tickets.map((t) =>
@@ -255,6 +362,7 @@ export async function reportRoutes(app: FastifyInstance) {
           computeSlaState(t).status,
           t.requester.name,
           t.technician?.name ?? '',
+          isPricedCost(t.maintenanceCost) ? t.maintenanceCost.toFixed(2) : '',
         ]
           .map(escapeCsv)
           .join(',')

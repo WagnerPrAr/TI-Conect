@@ -14,6 +14,7 @@ interface TicketDetail {
   shift: string;
   urgency: string;
   status: string;
+  maintenanceCost?: number | null;
   sla?: SlaState;
   attachmentPath: string | null;
   createdAt: string;
@@ -62,6 +63,41 @@ const TRIAGE_LABELS: Record<string, string> = {
   affects_others: 'Afeta outros colegas',
 };
 
+const CHAT_ELIGIBLE_URGENCIES = new Set(['MEDIUM', 'HIGH', 'CRITICAL']);
+
+const CHAT_ACCENT: Record<string, { color: string; bg: string; text: string }> = {
+  CRITICAL: {
+    color: 'var(--urg-critical)',
+    bg: 'var(--urg-critical-bg)',
+    text: 'var(--urg-critical-text)',
+  },
+  HIGH: {
+    color: 'var(--urg-high)',
+    bg: 'var(--urg-high-bg)',
+    text: 'var(--urg-high-text)',
+  },
+  MEDIUM: {
+    color: 'var(--urg-medium)',
+    bg: 'var(--urg-medium-bg)',
+    text: 'var(--urg-medium-text)',
+  },
+};
+
+function formatBrl(value: number): string {
+  return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value);
+}
+
+function parseCostInput(raw: string): number | null {
+  const trimmed = raw.trim().replace(/^R\$\s*/i, '').replace(/\s+/g, '');
+  if (!trimmed) return null;
+  const normalized = trimmed.includes(',')
+    ? trimmed.replace(/\./g, '').replace(',', '.')
+    : trimmed;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0) return Number.NaN;
+  return Math.round(num * 100) / 100;
+}
+
 export function TicketDetailDrawer({
   ticketId,
   realtimeTick,
@@ -75,11 +111,13 @@ export function TicketDetailDrawer({
 
   const [newStatus, setNewStatus] = useState('OPEN');
   const [statusNote, setStatusNote] = useState('');
+  const [costInput, setCostInput] = useState('');
   const [noteInput, setNoteInput] = useState('');
   const [chatInput, setChatInput] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const isTechOrAdmin = user?.role === 'TECH' || user?.role === 'ADMIN';
+  const canManageStatus =
+    user?.role === 'TECH' || user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
 
   async function loadDetail(silent = false) {
     if (!token) return;
@@ -91,7 +129,14 @@ export function TicketDetailDrawer({
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Erro ao carregar chamado.');
       setTicket(data);
-      if (!silent) setNewStatus(data.status);
+      if (!silent) {
+        setNewStatus(data.status);
+        setCostInput(
+          typeof data.maintenanceCost === 'number'
+            ? data.maintenanceCost.toFixed(2).replace('.', ',')
+            : ''
+        );
+      }
     } catch (err) {
       if (!silent) toast.error(err instanceof Error ? err.message : 'Erro ao carregar detalhes.');
     } finally {
@@ -100,6 +145,7 @@ export function TicketDetailDrawer({
   }
 
   useEffect(() => {
+    setActivePanel('details');
     loadDetail();
   }, [ticketId, token]);
 
@@ -108,6 +154,14 @@ export function TicketDetailDrawer({
       loadDetail(true);
     }
   }, [realtimeTick]);
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
 
   // Fallback lento caso o SSE esteja desconectado enquanto o Chat Emergencial está aberto
   useEffect(() => {
@@ -119,6 +173,17 @@ export function TicketDetailDrawer({
   async function handleStatusUpdate(e: FormEvent) {
     e.preventDefault();
     if (!token || !ticket) return;
+
+    let maintenanceCostPayload: number | null | undefined;
+    if (canManageStatus && newStatus === 'CLOSED') {
+      const parsedCost = parseCostInput(costInput);
+      if (Number.isNaN(parsedCost)) {
+        toast.error('Informe um valor de custo válido (ex: 150,00) ou deixe em branco.');
+        return;
+      }
+      maintenanceCostPayload = parsedCost;
+    }
+
     setSaving(true);
     try {
       const res = await fetch(`/api/tickets/${ticket.id}/status`, {
@@ -127,7 +192,11 @@ export function TicketDetailDrawer({
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ status: newStatus, note: statusNote }),
+        body: JSON.stringify({
+          status: newStatus,
+          note: statusNote,
+          ...(maintenanceCostPayload !== undefined ? { maintenanceCost: maintenanceCostPayload } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? 'Erro ao atualizar status.');
@@ -137,6 +206,30 @@ export function TicketDetailDrawer({
       onUpdated();
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Erro ao atualizar.');
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function handleCancelOpenTicket() {
+    if (!token || !ticket) return;
+    setSaving(true);
+    try {
+      const res = await fetch(`/api/tickets/${ticket.id}/status`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ status: 'CANCELED', note: 'Cancelado pelo solicitante.' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error ?? 'Erro ao cancelar chamado.');
+      setTicket(data);
+      toast.success('Chamado cancelado.');
+      onUpdated();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Erro ao cancelar chamado.');
     } finally {
       setSaving(false);
     }
@@ -201,15 +294,26 @@ export function TicketDetailDrawer({
       })()
     : null;
 
+  const canShowChat = Boolean(
+    ticket &&
+      CHAT_ELIGIBLE_URGENCIES.has(ticket.urgency) &&
+      (ticket.urgency === 'CRITICAL' || user?.role !== 'USER' || ticket.chatMessages.length > 0)
+  );
+  const chatTheme = (ticket && CHAT_ACCENT[ticket.urgency]) ?? CHAT_ACCENT.CRITICAL;
+
   return (
     <div
       className="fixed inset-0 z-40 flex items-end justify-end bg-black/45 sm:items-stretch"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <aside
         className="safe-bottom flex max-h-[90dvh] w-full flex-col overflow-hidden rounded-t-2xl border sm:max-h-dvh sm:max-w-lg sm:rounded-none sm:border-y-0 sm:border-r-0"
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         onClick={(e) => e.stopPropagation()}
+        role="dialog"
+        aria-modal="true"
       >
         <div
           className="flex items-start justify-between gap-3 border-b p-4"
@@ -246,7 +350,7 @@ export function TicketDetailDrawer({
           </button>
         </div>
 
-        {ticket?.urgency === 'CRITICAL' && (
+        {canShowChat && ticket && (
           <div className="grid grid-cols-2 border-b" style={{ borderColor: 'var(--border)' }}>
             <button
               type="button"
@@ -267,9 +371,9 @@ export function TicketDetailDrawer({
               style={{
                 borderBottom:
                   activePanel === 'chat'
-                    ? '2px solid var(--urg-critical)'
+                    ? `2px solid ${chatTheme.color}`
                     : '2px solid transparent',
-                color: activePanel === 'chat' ? 'var(--urg-critical)' : 'var(--text-muted)',
+                color: activePanel === 'chat' ? chatTheme.color : 'var(--text-muted)',
               }}
             >
               <MessageSquareWarning className="h-3.5 w-3.5" />
@@ -283,17 +387,17 @@ export function TicketDetailDrawer({
             <p className="py-10 text-center text-sm" style={{ color: 'var(--text-muted)' }}>
               Carregando chamado...
             </p>
-          ) : activePanel === 'chat' ? (
+          ) : activePanel === 'chat' && canShowChat ? (
             <div className="flex h-full flex-col justify-between gap-3">
               <div
                 className="rounded-xl p-3 text-xs"
                 style={{
-                  backgroundColor: 'var(--urg-critical-bg)',
-                  color: 'var(--urg-critical-text)',
+                  backgroundColor: chatTheme.bg,
+                  color: chatTheme.text,
                 }}
               >
-                Canal emergencial para incidentes críticos. Toda a conversa fica registrada no
-                histórico oficial do chamado.
+                Canal emergencial para chamados acima de Baixa (Média, Alta e Crítica). Toda a
+                conversa fica registrada no histórico oficial do chamado.
               </div>
 
               <div className="flex-1 space-y-2.5">
@@ -341,7 +445,7 @@ export function TicketDetailDrawer({
                   type="submit"
                   disabled={saving || !chatInput.trim()}
                   className="inline-flex items-center justify-center rounded-xl px-4 text-white disabled:opacity-50"
-                  style={{ backgroundColor: 'var(--urg-critical)' }}
+                  style={{ backgroundColor: chatTheme.color }}
                   aria-label="Enviar mensagem"
                 >
                   <Send className="h-4 w-4" />
@@ -389,6 +493,21 @@ export function TicketDetailDrawer({
                   </span>
                   <strong>{ticket.technician?.name ?? 'Aguardando atribuição'}</strong>
                 </div>
+                {(typeof ticket.maintenanceCost === 'number' || ticket.status === 'CLOSED') && (
+                  <div
+                    className="col-span-2 rounded-xl border p-2.5"
+                    style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                  >
+                    <span className="block" style={{ color: 'var(--text-muted)' }}>
+                      Custo da Manutenção
+                    </span>
+                    <strong>
+                      {typeof ticket.maintenanceCost === 'number'
+                        ? formatBrl(ticket.maintenanceCost)
+                        : 'Não informado'}
+                    </strong>
+                  </div>
+                )}
               </div>
 
               <div>
@@ -438,7 +557,7 @@ export function TicketDetailDrawer({
                 </div>
               )}
 
-              {isTechOrAdmin && (
+              {canManageStatus && (
                 <form
                   onSubmit={handleStatusUpdate}
                   className="space-y-2.5 rounded-xl border p-3.5"
@@ -457,6 +576,30 @@ export function TicketDetailDrawer({
                       </option>
                     ))}
                   </select>
+
+                  {newStatus === 'CLOSED' && (
+                    <div
+                      className="space-y-1 rounded-xl border p-2.5"
+                      style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
+                    >
+                      <label className="block text-xs font-semibold">
+                        Custo do reparo / manutenção (R$) — opcional
+                      </label>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        placeholder="Ex: 150,00 (deixe em branco se não houver)"
+                        value={costInput}
+                        onChange={(e) => setCostInput(e.target.value)}
+                        className="w-full rounded-lg border px-3 py-2 text-sm outline-none"
+                        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                      />
+                      <p className="text-[11px]" style={{ color: 'var(--text-muted)' }}>
+                        Se não informado, este atendimento não influenciará os gráficos nem as médias de gastos.
+                      </p>
+                    </div>
+                  )}
+
                   <input
                     type="text"
                     placeholder="Observação opcional sobre esta mudança..."
@@ -475,6 +618,24 @@ export function TicketDetailDrawer({
                   </button>
                 </form>
               )}
+
+              {user?.role === 'USER' &&
+                ticket.requester.id === user.id &&
+                ticket.status === 'OPEN' && (
+                  <button
+                    type="button"
+                    disabled={saving}
+                    onClick={handleCancelOpenTicket}
+                    className="w-full rounded-xl border px-4 py-2.5 text-xs font-semibold disabled:opacity-60"
+                    style={{
+                      backgroundColor: 'var(--urg-critical-bg)',
+                      borderColor: 'var(--urg-critical)',
+                      color: 'var(--urg-critical-text)',
+                    }}
+                  >
+                    Cancelar Chamado
+                  </button>
+                )}
 
               <div>
                 <h3 className="mb-2 text-xs font-semibold" style={{ color: 'var(--text-muted)' }}>

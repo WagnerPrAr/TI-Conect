@@ -3,6 +3,7 @@ import { z } from 'zod';
 import { prisma } from '../lib/prisma.js';
 import { authenticate, requireRoles, type AuthUserPayload } from '../middleware/auth.js';
 import { recordAuditLog } from '../lib/audit.js';
+import { buildEquipmentCostBreakdown, isPricedCost, roundCurrency } from '../lib/costs.js';
 
 const createEquipmentSchema = z.object({
   assetCode: z
@@ -54,6 +55,34 @@ export async function equipmentRoutes(app: FastifyInstance) {
     const user = request.user as AuthUserPayload;
     const query = request.query as { q?: string };
     const search = query.q?.trim().toLowerCase();
+    const canManageEquipments = user.role === 'SUPERVISOR' || user.role === 'ADMIN';
+
+    if (!canManageEquipments) {
+      const usable = await prisma.equipment.findMany({
+        where: {
+          organizationId: user.organizationId,
+          status: { not: 'RETIRED' },
+        },
+        include: { sector: true },
+        orderBy: { assetCode: 'asc' },
+      });
+
+      const formattedBasic = usable.map((eq) => ({
+        id: eq.id,
+        assetCode: eq.assetCode,
+        type: eq.type,
+        model: eq.model,
+        status: eq.status,
+        sectorId: eq.sectorId,
+        sector: eq.sector,
+      }));
+
+      if (!search) return formattedBasic;
+      return formattedBasic.filter((eq) =>
+        `${eq.assetCode} ${eq.type} ${eq.model} ${eq.sector.name}`.toLowerCase().includes(search)
+      );
+    }
+
     const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
 
     const [org, equipments] = await Promise.all([
@@ -66,10 +95,13 @@ export async function equipmentRoutes(app: FastifyInstance) {
         include: {
           sector: true,
           tickets: {
-            where: { createdAt: { gte: thirtyDaysAgo } },
-            select: { id: true },
+            select: {
+              id: true,
+              status: true,
+              maintenanceCost: true,
+              createdAt: true,
+            },
           },
-          _count: { select: { tickets: true } },
         },
         orderBy: { assetCode: 'asc' },
       }),
@@ -77,18 +109,30 @@ export async function equipmentRoutes(app: FastifyInstance) {
 
     const threshold = org?.preventiveThreshold ?? 5;
 
-    const formatted = equipments.map((eq) => ({
-      id: eq.id,
-      assetCode: eq.assetCode,
-      type: eq.type,
-      model: eq.model,
-      status: eq.status,
-      sectorId: eq.sectorId,
-      sector: eq.sector,
-      totalTickets: eq._count.tickets,
-      ticketsLast30d: eq.tickets.length,
-      needsPreventive: eq.tickets.length >= threshold,
-    }));
+    const formatted = equipments.map((eq) => {
+      const ticketsLast30d = eq.tickets.filter((t) => t.createdAt >= thirtyDaysAgo).length;
+      const priced = eq.tickets.filter(
+        (t) => t.status !== 'CANCELED' && isPricedCost(t.maintenanceCost)
+      );
+      const totalMaintenanceCost = roundCurrency(
+        priced.reduce((sum, t) => sum + (t.maintenanceCost as number), 0)
+      );
+
+      return {
+        id: eq.id,
+        assetCode: eq.assetCode,
+        type: eq.type,
+        model: eq.model,
+        status: eq.status,
+        sectorId: eq.sectorId,
+        sector: eq.sector,
+        totalTickets: eq.tickets.length,
+        ticketsLast30d,
+        needsPreventive: ticketsLast30d >= threshold,
+        totalMaintenanceCost,
+        pricedTicketsCount: priced.length,
+      };
+    });
 
     if (!search) return formatted;
 
@@ -97,56 +141,62 @@ export async function equipmentRoutes(app: FastifyInstance) {
     );
   });
 
-  app.get('/equipments/:id/history', { preHandler: [authenticate] }, async (request, reply) => {
-    const user = request.user as AuthUserPayload;
-    const params = request.params as { id: string };
-    const id = Number(params.id);
-    if (!Number.isInteger(id)) {
-      return reply.status(400).send({ error: 'ID de equipamento inválido.' });
-    }
+  app.get(
+    '/equipments/:id/history',
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
+    async (request, reply) => {
+      const user = request.user as AuthUserPayload;
+      const params = request.params as { id: string };
+      const id = Number(params.id);
+      if (!Number.isInteger(id)) {
+        return reply.status(400).send({ error: 'ID de equipamento inválido.' });
+      }
 
-    const [org, equipment] = await Promise.all([
-      prisma.organization.findUnique({
-        where: { id: user.organizationId },
-        select: { preventiveThreshold: true },
-      }),
-      prisma.equipment.findFirst({
-        where: { id, organizationId: user.organizationId },
-        include: {
-          sector: true,
-          tickets: {
-            include: {
-              requester: { select: { id: true, name: true } },
-              technician: { select: { id: true, name: true } },
+      const [org, equipment] = await Promise.all([
+        prisma.organization.findUnique({
+          where: { id: user.organizationId },
+          select: { preventiveThreshold: true },
+        }),
+        prisma.equipment.findFirst({
+          where: { id, organizationId: user.organizationId },
+          include: {
+            sector: true,
+            tickets: {
+              include: {
+                requester: { select: { id: true, name: true } },
+                technician: { select: { id: true, name: true } },
+              },
+              orderBy: { createdAt: 'desc' },
             },
-            orderBy: { createdAt: 'desc' },
+            alerts: {
+              orderBy: { createdAt: 'desc' },
+              take: 5,
+            },
           },
-          alerts: {
-            orderBy: { createdAt: 'desc' },
-            take: 5,
-          },
-        },
-      }),
-    ]);
+        }),
+      ]);
 
-    if (!equipment) {
-      return reply.status(404).send({ error: 'Equipamento não encontrado.' });
+      if (!equipment) {
+        return reply.status(404).send({ error: 'Equipamento não encontrado.' });
+      }
+
+      const threshold = org?.preventiveThreshold ?? 5;
+      const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+      const ticketsLast30d = equipment.tickets.filter((t) => t.createdAt >= thirtyDaysAgo).length;
+      const costSummary = buildEquipmentCostBreakdown(equipment.tickets);
+
+      return reply.send({
+        ...equipment,
+        ticketsLast30d,
+        needsPreventive: ticketsLast30d >= threshold,
+        costSummary,
+      });
     }
-
-    const threshold = org?.preventiveThreshold ?? 5;
-    const thirtyDaysAgo = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
-    const ticketsLast30d = equipment.tickets.filter((t) => t.createdAt >= thirtyDaysAgo).length;
-
-    return reply.send({
-      ...equipment,
-      ticketsLast30d,
-      needsPreventive: ticketsLast30d >= threshold,
-    });
-  });
+  );
 
   app.post(
     '/equipments',
-    { preHandler: [requireRoles('TECH', 'SUPERVISOR', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const parsed = createEquipmentSchema.safeParse(request.body);
@@ -183,18 +233,30 @@ export async function equipmentRoutes(app: FastifyInstance) {
         include: { sector: true },
       });
 
+      await recordAuditLog({
+        organizationId: user.organizationId,
+        actorId: user.sub,
+        actorEmail: user.email,
+        action: 'EQUIPMENT_CREATED',
+        targetType: 'Equipment',
+        targetId: created.id,
+        details: `Equipamento ${created.assetCode} (${created.type} · ${created.model}) cadastrado no setor ${created.sector.name}.`,
+      });
+
       return reply.status(201).send({
         ...created,
         totalTickets: 0,
         ticketsLast30d: 0,
         needsPreventive: false,
+        totalMaintenanceCost: 0,
+        pricedTicketsCount: 0,
       });
     }
   );
 
   app.post(
     '/equipments/import',
-    { preHandler: [requireRoles('TECH', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const parsed = importEquipmentsSchema.safeParse(request.body);
@@ -271,7 +333,7 @@ export async function equipmentRoutes(app: FastifyInstance) {
 
   app.patch(
     '/equipments/:id',
-    { preHandler: [requireRoles('TECH', 'ADMIN')] },
+    { preHandler: [requireRoles('SUPERVISOR', 'ADMIN')] },
     async (request, reply) => {
       const user = request.user as AuthUserPayload;
       const params = request.params as { id: string };
@@ -305,6 +367,16 @@ export async function equipmentRoutes(app: FastifyInstance) {
         where: { id },
         data: parsed.data,
         include: { sector: true },
+      });
+
+      await recordAuditLog({
+        organizationId: user.organizationId,
+        actorId: user.sub,
+        actorEmail: user.email,
+        action: 'EQUIPMENT_UPDATED',
+        targetType: 'Equipment',
+        targetId: updated.id,
+        details: `Equipamento ${updated.assetCode} atualizado (status=${updated.status}, setor=${updated.sector.name}).`,
       });
 
       return reply.send(updated);

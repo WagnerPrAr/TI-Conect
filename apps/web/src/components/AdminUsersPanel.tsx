@@ -408,7 +408,9 @@ export function AdminUsersPanel() {
                 className="w-full rounded-xl border px-3 py-2.5 outline-none"
                 style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
               >
-                {ROLE_OPTIONS.map((opt) => (
+                {ROLE_OPTIONS.filter(
+                  (opt) => currentUser?.role === 'ADMIN' || opt.value !== 'ADMIN'
+                ).map((opt) => (
                   <option key={opt.value} value={opt.value}>
                     {opt.label}
                   </option>
@@ -488,6 +490,9 @@ export function AdminUsersPanel() {
           <div className="space-y-2.5">
             {filteredUsers.map((u) => {
               const isSelf = u.id === currentUser?.id;
+              const isProtectedAdmin =
+                currentUser?.role !== 'ADMIN' && u.role === 'ADMIN';
+              const canEditTarget = !isSelf && !isProtectedAdmin;
               return (
                 <article
                   key={u.id}
@@ -534,7 +539,7 @@ export function AdminUsersPanel() {
                   <div className="flex flex-wrap items-center gap-2 sm:shrink-0">
                     <select
                       aria-label={`Perfil de ${u.name}`}
-                      disabled={isSelf}
+                      disabled={!canEditTarget}
                       value={u.role}
                       onChange={(e) =>
                         handleUpdateUser(u, { role: e.target.value as UserProfile['role'] })
@@ -542,7 +547,12 @@ export function AdminUsersPanel() {
                       className="rounded-xl border px-2.5 py-2 text-xs font-semibold outline-none disabled:opacity-60"
                       style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
                     >
-                      {ROLE_OPTIONS.map((opt) => (
+                      {ROLE_OPTIONS.filter(
+                        (opt) =>
+                          currentUser?.role === 'ADMIN' ||
+                          opt.value !== 'ADMIN' ||
+                          u.role === 'ADMIN'
+                      ).map((opt) => (
                         <option key={opt.value} value={opt.value}>
                           {opt.label}
                         </option>
@@ -551,7 +561,7 @@ export function AdminUsersPanel() {
 
                     <button
                       type="button"
-                      disabled={isSelf}
+                      disabled={!canEditTarget}
                       onClick={() => handleUpdateUser(u, { active: !u.active })}
                       className="inline-flex items-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold transition-transform active:scale-95 disabled:opacity-50"
                       style={{
@@ -573,7 +583,7 @@ export function AdminUsersPanel() {
                       )}
                     </button>
 
-                    {!isSelf && !u.email.endsWith('@anonymized.local') && (
+                    {canEditTarget && !u.email.endsWith('@anonymized.local') && (
                       <button
                         type="button"
                         onClick={() => handleAnonymizeUser(u)}

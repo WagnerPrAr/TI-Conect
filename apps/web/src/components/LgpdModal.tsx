@@ -1,3 +1,4 @@
+import { useEffect } from 'react';
 import { ShieldCheck, X } from 'lucide-react';
 
 interface LgpdModalProps {
@@ -5,10 +6,20 @@ interface LgpdModalProps {
 }
 
 export function LgpdModal({ onClose }: LgpdModalProps) {
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') onClose();
+    }
+    document.addEventListener('keydown', handleKeyDown);
+    return () => document.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 p-0 sm:items-center sm:p-4"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
     >
       <section
         className="safe-bottom max-h-[85dvh] w-full max-w-lg overflow-y-auto rounded-t-2xl border p-5 sm:rounded-2xl"

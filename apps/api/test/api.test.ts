@@ -9,9 +9,11 @@ import { prisma } from '../src/lib/prisma.js';
 
 let app: FastifyInstance;
 let adminToken = '';
+let supervisorToken = '';
 let techToken = '';
 let userToken = '';
 let prodSectorId = 0;
+let tiSectorId = 0;
 let org1Id = 0;
 
 describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
@@ -33,6 +35,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
       data: { name: 'TI', organizationId: org1Id },
     });
     prodSectorId = prodSector.id;
+    tiSectorId = tiSector.id;
 
     const passwordHash = await bcrypt.hash('123456', 10);
 
@@ -44,6 +47,18 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
         role: 'ADMIN',
         shift: 'Comercial',
         sectorId: tiSector.id,
+        organizationId: org1Id,
+      },
+    });
+
+    await prisma.user.create({
+      data: {
+        name: 'Supervisor Teste',
+        email: 'supervisor@test.local',
+        passwordHash,
+        role: 'SUPERVISOR',
+        shift: '1º Turno',
+        sectorId: prodSector.id,
         organizationId: org1Id,
       },
     });
@@ -86,6 +101,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     };
 
     adminToken = await loginAs('admin@test.local');
+    supervisorToken = await loginAs('supervisor@test.local');
     techToken = await loginAs('tech@test.local');
     userToken = await loginAs('user@test.local');
   });
@@ -109,7 +125,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     assert.equal(res.headers['x-frame-options'], 'DENY');
   });
 
-  it('2. Auth & RBAC bloqueiam acesso não autenticado e rotas restritas', async () => {
+  it('2. Auth & RBAC bloqueiam acesso de Funcionário e Técnico a gestão e equipamentos', async () => {
     const badLogin = await app.inject({
       method: 'POST',
       url: '/auth/login',
@@ -120,19 +136,86 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     const noAuth = await app.inject({ method: 'GET', url: '/tickets' });
     assert.equal(noAuth.statusCode, 401);
 
-    const userListDenied = await app.inject({
-      method: 'GET',
-      url: '/users',
-      headers: { authorization: `Bearer ${userToken}` },
-    });
-    assert.equal(userListDenied.statusCode, 403);
+    // USER e TECH são bloqueados no painel de gestão, custos, usuários e histórico/cadastro de equipamentos
+    for (const restrictedToken of [userToken, techToken]) {
+      const userListDenied = await app.inject({
+        method: 'GET',
+        url: '/users',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+      });
+      assert.equal(userListDenied.statusCode, 403);
 
-    const reportDenied = await app.inject({
+      const reportDenied = await app.inject({
+        method: 'GET',
+        url: '/reports/summary',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+      });
+      assert.equal(reportDenied.statusCode, 403);
+
+      const costsDenied = await app.inject({
+        method: 'GET',
+        url: '/reports/costs',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+      });
+      assert.equal(costsDenied.statusCode, 403);
+
+      const csvDenied = await app.inject({
+        method: 'GET',
+        url: '/reports/export.csv',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+      });
+      assert.equal(csvDenied.statusCode, 403);
+
+      const historyDenied = await app.inject({
+        method: 'GET',
+        url: '/equipments/1/history',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+      });
+      assert.equal(historyDenied.statusCode, 403);
+
+      const createEqDenied = await app.inject({
+        method: 'POST',
+        url: '/equipments',
+        headers: { authorization: `Bearer ${restrictedToken}` },
+        payload: {
+          assetCode: 'CPU-DENY',
+          type: 'Desktop',
+          model: 'Teste',
+          sectorId: prodSectorId,
+        },
+      });
+      assert.equal(createEqDenied.statusCode, 403);
+    }
+
+    // SUPERVISOR acessa relatórios, custos e lista de usuários, mas não cria conta ADMIN
+    const supSummary = await app.inject({
       method: 'GET',
       url: '/reports/summary',
-      headers: { authorization: `Bearer ${userToken}` },
+      headers: { authorization: `Bearer ${supervisorToken}` },
     });
-    assert.equal(reportDenied.statusCode, 403);
+    assert.equal(supSummary.statusCode, 200);
+
+    const supCosts = await app.inject({
+      method: 'GET',
+      url: '/reports/costs',
+      headers: { authorization: `Bearer ${supervisorToken}` },
+    });
+    assert.equal(supCosts.statusCode, 200);
+
+    const supCreateAdmin = await app.inject({
+      method: 'POST',
+      url: '/users',
+      headers: { authorization: `Bearer ${supervisorToken}` },
+      payload: {
+        name: 'Admin Nao Permitido',
+        email: 'badadmin@test.local',
+        password: 'password123',
+        role: 'ADMIN',
+        shift: 'Comercial',
+        sectorId: tiSectorId,
+      },
+    });
+    assert.equal(supCreateAdmin.statusCode, 403);
   });
 
   it('3. Admin CRUD de Setores e Usuários com proteção de duplicidade, uso e conta desativada', async () => {
@@ -276,11 +359,24 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     assert.equal(triageRes.statusCode, 201);
     assert.equal(triageRes.json().resolvedAtTriage, true);
 
-    // Criar equipamento
-    const eqRes = await app.inject({
+    // Criar equipamento via SUPERVISOR (TECH recebe 403)
+    const techCreateEq = await app.inject({
       method: 'POST',
       url: '/equipments',
       headers: { authorization: `Bearer ${techToken}` },
+      payload: {
+        assetCode: 'IMP-TECH',
+        type: 'Impressora',
+        model: 'Não permitido',
+        sectorId: prodSectorId,
+      },
+    });
+    assert.equal(techCreateEq.statusCode, 403);
+
+    const eqRes = await app.inject({
+      method: 'POST',
+      url: '/equipments',
+      headers: { authorization: `Bearer ${supervisorToken}` },
       payload: {
         assetCode: 'IMP-900',
         type: 'Impressora',
@@ -314,7 +410,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     }
   });
 
-  it('5. Fluxo Técnico, Chat Emergencial (apenas CRITICAL) e Relatórios Gerenciais/CSV', async () => {
+  it('5. Fluxo Técnico, Chat Emergencial e Relatórios Gerenciais/CSV', async () => {
     const listRes = await app.inject({
       method: 'GET',
       url: '/tickets',
@@ -382,6 +478,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     assert.equal(csvRes.statusCode, 200);
     assert.match(String(csvRes.headers['content-type']), /text\/csv/);
     assert.match(csvRes.body, /Protocolo,Data Abertura,Titulo/);
+    assert.match(csvRes.body, /Custo Manutencao \(R\$\)/);
   });
 
   it('6. SLA por urgência, firstResponseAt e conformidade nos relatórios/CSV', async () => {
@@ -430,24 +527,26 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     assert.match(csvRes.body, /SLA Status/);
   });
 
-  it('7. Base de Conhecimento (FAQ): criação restrita à TI/Admin, busca e exclusão', async () => {
-    const forbiddenRes = await app.inject({
-      method: 'POST',
-      url: '/knowledge',
-      headers: { authorization: `Bearer ${userToken}` },
-      payload: {
-        title: 'Tentativa não autorizada',
-        category: 'Software',
-        summary: 'Usuário comum não deve publicar artigo',
-        steps: '1. Passo de teste inválido.',
-      },
-    });
-    assert.equal(forbiddenRes.statusCode, 403);
+  it('7. Base de Conhecimento (FAQ): criação restrita a Supervisor/Admin, busca e exclusão', async () => {
+    for (const denied of [userToken, techToken]) {
+      const forbiddenRes = await app.inject({
+        method: 'POST',
+        url: '/knowledge',
+        headers: { authorization: `Bearer ${denied}` },
+        payload: {
+          title: 'Tentativa não autorizada',
+          category: 'Software',
+          summary: 'Apenas Supervisores e Gestores publicam artigos',
+          steps: '1. Passo de teste inválido.',
+        },
+      });
+      assert.equal(forbiddenRes.statusCode, 403);
+    }
 
     const createRes = await app.inject({
       method: 'POST',
       url: '/knowledge',
-      headers: { authorization: `Bearer ${techToken}` },
+      headers: { authorization: `Bearer ${supervisorToken}` },
       payload: {
         title: 'Reiniciar spooler de impressão',
         category: 'Impressora',
@@ -470,7 +569,7 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     const delRes = await app.inject({
       method: 'DELETE',
       url: `/knowledge/${articleId}`,
-      headers: { authorization: `Bearer ${techToken}` },
+      headers: { authorization: `Bearer ${supervisorToken}` },
     });
     assert.equal(delRes.statusCode, 200);
     assert.equal(delRes.json().deleted, true);
@@ -727,5 +826,280 @@ describe('TI Conect API v1.0.0 — Suíte Completa de Testes', () => {
     const actions = (auditRes.json() as Array<{ action: string }>).map((a) => a.action);
     assert.ok(actions.includes('USER_ANONYMIZED'));
     assert.ok(actions.includes('EQUIPMENTS_IMPORTED'));
+  });
+
+  it('12. Chat Emergencial disponível para Técnico acima da cor verde (Média, Alta e Crítica)', async () => {
+    const createByUrgency = async (urgency: 'NONE' | 'MEDIUM' | 'HIGH') => {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/tickets',
+        headers: { authorization: `Bearer ${userToken}` },
+        payload: {
+          title: `Chamado chat ${urgency}`,
+          description: `Teste de chat emergencial na urgência ${urgency}`,
+          category: 'Software',
+          urgency,
+          sectorId: prodSectorId,
+          shift: '1º Turno',
+        },
+      });
+      assert.equal(res.statusCode, 201);
+      return res.json().id as number;
+    };
+
+    const noneId = await createByUrgency('NONE');
+    const mediumId = await createByUrgency('MEDIUM');
+    const highId = await createByUrgency('HIGH');
+
+    const chatNoneBlocked = await app.inject({
+      method: 'POST',
+      url: `/tickets/${noneId}/chat`,
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: { message: 'Não permitido em NONE' },
+    });
+    assert.equal(chatNoneBlocked.statusCode, 400);
+
+    // Em MEDIUM/HIGH, colaborador não inicia antes da equipe de TI
+    const userStartMediumDenied = await app.inject({
+      method: 'POST',
+      url: `/tickets/${mediumId}/chat`,
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: { message: 'Tentando iniciar em MEDIUM' },
+    });
+    assert.equal(userStartMediumDenied.statusCode, 403);
+
+    // Técnico pode iniciar em MEDIUM e HIGH (acima da cor verde)
+    const techStartMedium = await app.inject({
+      method: 'POST',
+      url: `/tickets/${mediumId}/chat`,
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: { message: 'Iniciando contato emergencial em urgência Média.' },
+    });
+    assert.equal(techStartMedium.statusCode, 201);
+
+    const techStartHigh = await app.inject({
+      method: 'POST',
+      url: `/tickets/${highId}/chat`,
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: { message: 'Iniciando contato emergencial em urgência Alta.' },
+    });
+    assert.equal(techStartHigh.statusCode, 201);
+
+    // Após o técnico iniciar em MEDIUM, colaborador pode responder
+    const userReplyMedium = await app.inject({
+      method: 'POST',
+      url: `/tickets/${mediumId}/chat`,
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: { message: 'Obrigado, aguardando retorno.' },
+    });
+    assert.equal(userReplyMedium.statusCode, 201);
+  });
+
+  it('13. Ativação/desativação de equipamento e custos de manutenção (ignorando valores não informados)', async () => {
+    const eqRes = await app.inject({
+      method: 'POST',
+      url: '/equipments',
+      headers: { authorization: `Bearer ${supervisorToken}` },
+      payload: {
+        assetCode: 'CPU-COST-1',
+        type: 'Desktop',
+        model: 'Dell OptiPlex Cost Test',
+        sectorId: prodSectorId,
+      },
+    });
+    assert.equal(eqRes.statusCode, 201);
+    const eqId = eqRes.json().id as number;
+
+    const ticketARes = await app.inject({
+      method: 'POST',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        title: 'Troca de fonte com custo informado',
+        description: 'Fonte queimada substituída pela TI',
+        category: 'Hardware',
+        urgency: 'HIGH',
+        sectorId: prodSectorId,
+        shift: '1º Turno',
+        equipmentId: eqId,
+      },
+    });
+    assert.equal(ticketARes.statusCode, 201);
+    const ticketAId = ticketARes.json().id as number;
+
+    const ticketBRes = await app.inject({
+      method: 'POST',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        title: 'Limpeza sem custo informado',
+        description: 'Ajuste simples sem reposição de peça',
+        category: 'Hardware',
+        urgency: 'LOW',
+        sectorId: prodSectorId,
+        shift: '1º Turno',
+        equipmentId: eqId,
+      },
+    });
+    assert.equal(ticketBRes.statusCode, 201);
+    const ticketBId = ticketBRes.json().id as number;
+
+    // Técnico finaliza A com custo 250.5 e B sem valor (null)
+    const closeARes = await app.inject({
+      method: 'PATCH',
+      url: `/tickets/${ticketAId}/status`,
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: {
+        status: 'CLOSED',
+        note: 'Fonte substituída',
+        maintenanceCost: 250.5,
+      },
+    });
+    assert.equal(closeARes.statusCode, 200);
+    assert.equal(closeARes.json().maintenanceCost, 250.5);
+
+    const closeBRes = await app.inject({
+      method: 'PATCH',
+      url: `/tickets/${ticketBId}/status`,
+      headers: { authorization: `Bearer ${techToken}` },
+      payload: {
+        status: 'CLOSED',
+        note: 'Limpeza concluída sem custo',
+        maintenanceCost: null,
+      },
+    });
+    assert.equal(closeBRes.statusCode, 200);
+    assert.equal(closeBRes.json().maintenanceCost, null);
+
+    // Histórico do equipamento via Supervisor inclui resumo de custo ignorando o chamado sem valor
+    const histRes = await app.inject({
+      method: 'GET',
+      url: `/equipments/${eqId}/history`,
+      headers: { authorization: `Bearer ${supervisorToken}` },
+    });
+    assert.equal(histRes.statusCode, 200);
+    const hist = histRes.json();
+    assert.equal(hist.costSummary.totalCost, 250.5);
+    assert.equal(hist.costSummary.averageCost, 250.5);
+    assert.equal(hist.costSummary.pricedCount, 1);
+    assert.equal(hist.costSummary.uninformedCount, 1);
+    assert.equal(hist.costSummary.monthly.length, 1);
+    assert.equal(hist.costSummary.annual.length, 1);
+
+    // Relatório de custos filtrado por setor (deve ignorar chamado B na média!)
+    const costsRes = await app.inject({
+      method: 'GET',
+      url: `/reports/costs?days=30&sectorId=${prodSectorId}`,
+      headers: { authorization: `Bearer ${supervisorToken}` },
+    });
+    assert.equal(costsRes.statusCode, 200);
+    const costs = costsRes.json();
+    assert.equal(costs.totalCost, 250.5);
+    assert.equal(costs.averageCost, 250.5);
+    assert.equal(costs.pricedTicketsCount, 1);
+    assert.ok(costs.uninformedTicketsCount >= 1);
+    const catEq = (costs.equipmentsCatalog as Array<{ id: number; totalCost: number; monthly: unknown[] }>).find(
+      (e) => e.id === eqId
+    );
+    assert.ok(catEq);
+    assert.equal(catEq.totalCost, 250.5);
+    assert.equal(catEq.monthly.length, 1);
+
+    // Filtro por urgência HIGH encontra o valor; urgência LOW não traz valor
+    const costsHigh = await app.inject({
+      method: 'GET',
+      url: `/reports/costs?days=30&sectorId=${prodSectorId}&urgency=HIGH`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(costsHigh.statusCode, 200);
+    assert.equal(costsHigh.json().totalCost, 250.5);
+
+    const costsLow = await app.inject({
+      method: 'GET',
+      url: `/reports/costs?days=30&sectorId=${prodSectorId}&urgency=LOW`,
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    assert.equal(costsLow.statusCode, 200);
+    assert.equal(costsLow.json().totalCost, 0);
+    assert.equal(costsLow.json().averageCost, null);
+    assert.equal(costsLow.json().pricedTicketsCount, 0);
+
+    // CSV inclui coluna de custo com 250.50 para o chamado A
+    const csvRes = await app.inject({
+      method: 'GET',
+      url: '/reports/export.csv?days=30',
+      headers: { authorization: `Bearer ${supervisorToken}` },
+    });
+    assert.equal(csvRes.statusCode, 200);
+    assert.match(csvRes.body, /Custo Manutencao \(R\$\)/);
+    assert.match(csvRes.body, /250\.50/);
+
+    // Supervisor desativa equipamento -> ocultado do Técnico e bloqueado para novos chamados
+    const retireRes = await app.inject({
+      method: 'PATCH',
+      url: `/equipments/${eqId}`,
+      headers: { authorization: `Bearer ${supervisorToken}` },
+      payload: { status: 'RETIRED' },
+    });
+    assert.equal(retireRes.statusCode, 200);
+    assert.equal(retireRes.json().status, 'RETIRED');
+
+    const techEqList = await app.inject({
+      method: 'GET',
+      url: '/equipments',
+      headers: { authorization: `Bearer ${techToken}` },
+    });
+    assert.equal(techEqList.statusCode, 200);
+    assert.ok(!(techEqList.json() as Array<{ id: number }>).some((e) => e.id === eqId));
+
+    const supEqList = await app.inject({
+      method: 'GET',
+      url: '/equipments',
+      headers: { authorization: `Bearer ${supervisorToken}` },
+    });
+    assert.equal(supEqList.statusCode, 200);
+    assert.ok((supEqList.json() as Array<{ id: number; status: string }>).some((e) => e.id === eqId && e.status === 'RETIRED'));
+
+    const openRetiredRes = await app.inject({
+      method: 'POST',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        title: 'Tentativa em equipamento desativado',
+        description: 'Deve ser bloqueada pela API',
+        category: 'Hardware',
+        urgency: 'LOW',
+        sectorId: prodSectorId,
+        shift: '1º Turno',
+        equipmentId: eqId,
+      },
+    });
+    assert.equal(openRetiredRes.statusCode, 400);
+
+    // Supervisor reativa equipamento -> volta a aceitar chamados
+    const reactivateRes = await app.inject({
+      method: 'PATCH',
+      url: `/equipments/${eqId}`,
+      headers: { authorization: `Bearer ${supervisorToken}` },
+      payload: { status: 'ACTIVE' },
+    });
+    assert.equal(reactivateRes.statusCode, 200);
+    assert.equal(reactivateRes.json().status, 'ACTIVE');
+
+    const reopenActiveRes = await app.inject({
+      method: 'POST',
+      url: '/tickets',
+      headers: { authorization: `Bearer ${userToken}` },
+      payload: {
+        title: 'Chamado após reativação',
+        description: 'Equipamento reativado aceita chamados normalmente',
+        category: 'Hardware',
+        urgency: 'LOW',
+        sectorId: prodSectorId,
+        shift: '1º Turno',
+        equipmentId: eqId,
+      },
+    });
+    assert.equal(reopenActiveRes.statusCode, 201);
   });
 });

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BarChart3,
   Bell,
@@ -70,6 +70,36 @@ export function HomePage() {
   const [showNotifications, setShowNotifications] = useState(false);
   const [showLgpd, setShowLgpd] = useState(false);
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
+  const notificationsRef = useRef<HTMLDivElement>(null);
+
+  const canManagePanels = user ? ['SUPERVISOR', 'ADMIN'].includes(user.role) : false;
+
+  useEffect(() => {
+    if (!canManagePanels && (activeTab === 'equipments' || activeTab === 'management')) {
+      setActiveTab('tickets');
+    }
+  }, [canManagePanels, activeTab]);
+
+  useEffect(() => {
+    if (!showNotifications) return;
+    function handleOutside(e: MouseEvent) {
+      if (
+        notificationsRef.current &&
+        !notificationsRef.current.contains(e.target as Node)
+      ) {
+        setShowNotifications(false);
+      }
+    }
+    function handleKeyDown(e: KeyboardEvent) {
+      if (e.key === 'Escape') setShowNotifications(false);
+    }
+    document.addEventListener('mousedown', handleOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showNotifications]);
 
   const fetchTickets = useCallback(
     async (silent = false) => {
@@ -139,14 +169,14 @@ export function HomePage() {
 
   if (!user) return null;
 
-  const canViewManagement = ['TECH', 'SUPERVISOR', 'ADMIN'].includes(user.role);
-
   const navItems: Array<{ id: NavTab; label: string; Icon: typeof ClipboardList }> = [
     { id: 'tickets', label: 'Chamados', Icon: ClipboardList },
     { id: 'new', label: 'Novo', Icon: Plus },
-    { id: 'equipments', label: 'Equipamentos', Icon: HardDrive },
-    ...(canViewManagement
-      ? [{ id: 'management' as const, label: 'Gestão', Icon: BarChart3 }]
+    ...(canManagePanels
+      ? [
+          { id: 'equipments' as const, label: 'Equipamentos', Icon: HardDrive },
+          { id: 'management' as const, label: 'Gestão', Icon: BarChart3 },
+        ]
       : []),
     { id: 'profile', label: 'Perfil', Icon: User },
   ];
@@ -220,96 +250,98 @@ export function HomePage() {
             })}
           </nav>
 
-          <div className="relative flex items-center gap-2">
-            <button
-              type="button"
-              onClick={() => {
-                const next = !showNotifications;
-                setShowNotifications(next);
-                if (next) markAllRead();
-              }}
-              className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-transform active:scale-95"
-              style={{
-                backgroundColor: 'var(--surface)',
-                borderColor: 'var(--border)',
-                color: 'var(--text)',
-              }}
-              aria-label="Notificações em tempo real"
-              title={connected ? 'Conectado em tempo real (SSE)' : 'Reconectando...'}
-            >
-              <Bell className="h-4 w-4" />
-              <span
-                className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2"
-                style={{
-                  backgroundColor: connected ? '#16A34A' : '#94A3B8',
-                  borderColor: 'var(--surface)',
+          <div className="flex items-center gap-2">
+            <div ref={notificationsRef} className="relative">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !showNotifications;
+                  setShowNotifications(next);
+                  if (next) markAllRead();
                 }}
-              />
-              {unreadCount > 0 && (
-                <span
-                  className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
-                  style={{ backgroundColor: 'var(--urg-critical)' }}
-                >
-                  {unreadCount}
-                </span>
-              )}
-            </button>
-
-            {showNotifications && (
-              <div
-                className="absolute top-10 right-0 z-30 w-72 rounded-2xl border p-3 shadow-lg"
+                className="relative inline-flex h-8 w-8 items-center justify-center rounded-lg border transition-transform active:scale-95"
                 style={{
                   backgroundColor: 'var(--surface)',
                   borderColor: 'var(--border)',
                   color: 'var(--text)',
                 }}
+                aria-label="Notificações em tempo real"
+                title={connected ? 'Conectado em tempo real (SSE)' : 'Reconectando...'}
               >
-                <div className="mb-2 flex items-center justify-between">
-                  <span className="text-xs font-bold">
-                    Notificações {connected ? '· Ao vivo' : ''}
+                <Bell className="h-4 w-4" />
+                <span
+                  className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2"
+                  style={{
+                    backgroundColor: connected ? '#16A34A' : '#94A3B8',
+                    borderColor: 'var(--surface)',
+                  }}
+                />
+                {unreadCount > 0 && (
+                  <span
+                    className="absolute -top-1.5 -right-1.5 flex h-4 min-w-4 items-center justify-center rounded-full px-1 text-[10px] font-bold text-white"
+                    style={{ backgroundColor: 'var(--urg-critical)' }}
+                  >
+                    {unreadCount}
                   </span>
-                  {notifications.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={clearNotifications}
-                      className="text-[11px] font-semibold"
-                      style={{ color: 'var(--primary)' }}
-                    >
-                      Limpar
-                    </button>
+                )}
+              </button>
+
+              {showNotifications && (
+                <div
+                  className="absolute top-10 right-0 z-30 w-72 rounded-2xl border p-3 shadow-lg"
+                  style={{
+                    backgroundColor: 'var(--surface)',
+                    borderColor: 'var(--border)',
+                    color: 'var(--text)',
+                  }}
+                >
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-bold">
+                      Notificações {connected ? '· Ao vivo' : ''}
+                    </span>
+                    {notifications.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={clearNotifications}
+                        className="text-[11px] font-semibold"
+                        style={{ color: 'var(--primary)' }}
+                      >
+                        Limpar
+                      </button>
+                    )}
+                  </div>
+
+                  {notifications.length === 0 ? (
+                    <p className="py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
+                      Nenhum evento recente.
+                    </p>
+                  ) : (
+                    <div className="max-h-64 space-y-2 overflow-y-auto">
+                      {notifications.map((n) => (
+                        <div
+                          key={n.id}
+                          className="rounded-xl border p-2.5 text-xs"
+                          style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
+                        >
+                          <div className="flex items-center justify-between gap-2 font-semibold">
+                            <span className="truncate">{n.title}</span>
+                            <span
+                              className="shrink-0 text-[10px]"
+                              style={{ color: 'var(--text-muted)' }}
+                            >
+                              {n.createdAt}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 break-words" style={{ color: 'var(--text-muted)' }}>
+                            {n.detail}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
                   )}
                 </div>
-
-                {notifications.length === 0 ? (
-                  <p className="py-4 text-center text-xs" style={{ color: 'var(--text-muted)' }}>
-                    Nenhum evento recente.
-                  </p>
-                ) : (
-                  <div className="max-h-64 space-y-2 overflow-y-auto">
-                    {notifications.map((n) => (
-                      <div
-                        key={n.id}
-                        className="rounded-xl border p-2.5 text-xs"
-                        style={{ backgroundColor: 'var(--bg)', borderColor: 'var(--border)' }}
-                      >
-                        <div className="flex items-center justify-between gap-2 font-semibold">
-                          <span className="truncate">{n.title}</span>
-                          <span
-                            className="shrink-0 text-[10px]"
-                            style={{ color: 'var(--text-muted)' }}
-                          >
-                            {n.createdAt}
-                          </span>
-                        </div>
-                        <p className="mt-0.5 break-words" style={{ color: 'var(--text-muted)' }}>
-                          {n.detail}
-                        </p>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
+              )}
+            </div>
 
             <button
               type="button"
@@ -536,9 +568,9 @@ export function HomePage() {
           />
         )}
 
-        {activeTab === 'equipments' && <EquipmentsView />}
+        {activeTab === 'equipments' && canManagePanels && <EquipmentsView />}
 
-        {activeTab === 'management' && canViewManagement && <ManagementDashboard />}
+        {activeTab === 'management' && canManagePanels && <ManagementDashboard />}
 
         {activeTab === 'profile' && (
           <section className="mx-auto max-w-xl space-y-4">
@@ -641,7 +673,7 @@ export function HomePage() {
       {/* Mobile Bottom Navigation */}
       <nav
         className={`safe-bottom fixed inset-x-0 bottom-0 z-30 grid ${
-          canViewManagement ? 'grid-cols-5' : 'grid-cols-4'
+          canManagePanels ? 'grid-cols-5' : 'grid-cols-3'
         } border-t pt-2 sm:hidden`}
         style={{ backgroundColor: 'var(--surface)', borderColor: 'var(--border)' }}
         aria-label="Navegação mobile"

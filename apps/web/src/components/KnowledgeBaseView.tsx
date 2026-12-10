@@ -29,7 +29,7 @@ export function KnowledgeBaseView() {
   const [steps, setSteps] = useState('');
   const [saving, setSaving] = useState(false);
 
-  const canManage = user?.role === 'TECH' || user?.role === 'ADMIN';
+  const canManage = user?.role === 'SUPERVISOR' || user?.role === 'ADMIN';
 
   async function loadArticles() {
     if (!token) return;
